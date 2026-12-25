@@ -8,6 +8,7 @@ import type {
   TaskMode
 } from '../types'
 import { MaskCanvas } from './MaskCanvas'
+import type { LightboxImage } from './ImageLightbox'
 
 export interface ChainedInput {
   engine: EngineId
@@ -26,6 +27,7 @@ interface StudioPanelProps {
   onConsumeChained: () => void
   onToast: (msg: string) => void
   onGoAssets: () => void
+  onPreviewImage: (img: LightboxImage) => void
 }
 
 const ENGINE_META: Record<EngineId, { title: string; subtitle: string; modes: Array<{ id: TaskMode; label: string }> }> = {
@@ -65,7 +67,8 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   chainedInput,
   onConsumeChained,
   onToast,
-  onGoAssets
+  onGoAssets,
+  onPreviewImage
 }) => {
   const [engine, setEngine] = useState<EngineId>('tela')
   const [mode, setMode] = useState<TaskMode>('tela-image')
@@ -395,7 +398,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
             <div className="field">
               <div className="field-label">
                 <span>画幅尺寸（{engine === 'tela' ? 'Tela 要求宽高为 32 的倍数' : '要求宽高为 16 的倍数'}）</span>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <div className="size-chips">
                   {[
                     { label: '768×1024', w: 768, h: 1024 },
                     { label: '1024×768', w: 1024, h: 768 },
@@ -407,8 +410,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                     <button
                       key={sz.label}
                       type="button"
-                      className="btn btn-sm"
-                      style={{ padding: '2px 8px', fontSize: 11 }}
+                      className={`size-chip ${width === sz.w && height === sz.h ? 'active' : ''}`}
                       onClick={() => {
                         setWidth(sz.w)
                         setHeight(sz.h)
@@ -633,23 +635,35 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
         </div>
       </div>
 
-      {/* 右侧：单卡串行队列与实时日志 */}
+      {/* 右侧：单卡串行队列（默认进度条，杜绝挤压） */}
       <div className="card">
         <div className="card-header">
           <div>
             <h3 className="card-title">单卡串行任务队列</h3>
             <p className="card-sub">8 GB 显存一次运行一个任务，切换引擎前自动释放显存</p>
           </div>
-          <span className="badge badge-info">{tasks.filter((t) => t.status === 'running' || t.status === 'queued').length} 进行中</span>
+          <span className="badge badge-info">
+            {tasks.filter((t) => t.status === 'running' || t.status === 'queued').length} 进行中
+          </span>
         </div>
 
         {tasks.length === 0 ? (
-          <p className="card-sub" style={{ padding: '24px 0', textAlign: 'center' }}>
-            暂无任务。可以先点「仅参数预检 (Dry-Run)」快速验证 Tela 环境，或直接发起创作。
+          <p className="card-sub" style={{ padding: '32px 0', textAlign: 'center' }}>
+            暂无任务。可以先点「仅参数预检」验证参数，或直接发起创作。
           </p>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="task-list">
             {tasks.slice(0, 12).map((t) => {
+              const statusLabel =
+                t.status === 'completed'
+                  ? '已完成'
+                  : t.status === 'running'
+                    ? '生成中'
+                    : t.status === 'queued'
+                      ? '排队中'
+                      : t.status === 'cancelled'
+                        ? '已取消'
+                        : '失败'
               const badgeClass =
                 t.status === 'completed'
                   ? 'badge-ok'
@@ -659,62 +673,100 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                       ? 'badge-info'
                       : 'badge-warn'
               const isOpen = expandedTaskId === t.id
+              const pct =
+                t.status === 'completed'
+                  ? 100
+                  : t.status === 'running'
+                    ? Math.max(8, t.progress ?? 15)
+                    : 0
+              const shortErr = t.error
+                ? (t.error.split(/(?:\r?\n|tela:|error:)/i).pop()?.trim() || t.error).slice(0, 160)
+                : ''
+
               return (
-                <div
-                  key={t.id}
-                  style={{
-                    padding: 12,
-                    borderRadius: 10,
-                    background: 'rgba(10, 13, 22, 0.85)',
-                    border: '1px solid var(--border)'
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <div>
-                      <strong style={{ fontSize: 13 }}>
+                <div key={t.id} className="task-item">
+                  <div className="task-head">
+                    <div className="task-title-wrap">
+                      <div className="task-title">
                         {t.request.engine.toUpperCase()} · {t.request.mode} {t.request.dryRun ? '(预检)' : ''}
-                      </strong>
-                      <div style={{ fontSize: 11.5, color: 'var(--text-dim)', marginTop: 2 }}>
-                        {t.request.prompt?.slice(0, 48) || t.id}
+                      </div>
+                      <div className="task-prompt" title={t.request.prompt}>
+                        {t.request.prompt || t.id}
                       </div>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span className={`badge ${badgeClass}`}>{t.status}</span>
+                    <div className="task-actions">
+                      <span className={`badge ${badgeClass}`}>{statusLabel}</span>
                       {(t.status === 'queued' || t.status === 'running') && (
                         <button type="button" className="btn btn-sm btn-danger" onClick={() => api.cancelTask(t.id)}>
                           取消
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => setExpandedTaskId(isOpen ? null : t.id)}
-                      >
-                        {isOpen ? '收起' : '日志'}
-                      </button>
                     </div>
                   </div>
-                  {t.error && <div style={{ color: 'var(--err)', fontSize: 12, marginTop: 6 }}>{t.error}</div>}
+
+                  {(t.status === 'running' || t.status === 'queued') && (
+                    <div>
+                      <div className="task-progress-row">
+                        <span>{t.stage || (t.status === 'queued' ? '排队等待显卡...' : '正在推理生成...')}</span>
+                        <span>{t.status === 'running' ? `${pct}%` : '等待中'}</span>
+                      </div>
+                      <div className="progress-track" style={{ marginTop: 5 }}>
+                        <div
+                          className={`progress-fill ${t.status === 'running' ? 'indeterminate' : ''}`}
+                          style={{ width: `${Math.max(t.status === 'running' ? 12 : 0, pct)}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {shortErr && (
+                    <div style={{ color: 'var(--err)', fontSize: 12, lineHeight: 1.45 }}>
+                      {shortErr}
+                    </div>
+                  )}
+
                   {t.version && (
-                    <div style={{ marginTop: 8 }}>
+                    <div>
                       {t.version.mediaType === 'image' ? (
                         <img
+                          className="task-thumb"
                           src={`/files/outputs/${t.version.relativePath}`}
                           alt={t.version.id}
-                          style={{ maxHeight: 160, borderRadius: 8, maxWidth: '100%' }}
+                          title="点击放大查看原图"
+                          onClick={() =>
+                            onPreviewImage({
+                              url: `/files/outputs/${t.version!.relativePath}`,
+                              title: `${t.version!.engine.toUpperCase()} · ${t.version!.id}`,
+                              prompt: t.version!.prompt,
+                              downloadName: t.version!.filename
+                            })
+                          }
                         />
                       ) : (
                         <video
+                          className="task-thumb"
                           src={`/files/outputs/${t.version.relativePath}`}
                           controls
-                          style={{ maxHeight: 180, borderRadius: 8, maxWidth: '100%' }}
                         />
                       )}
                     </div>
                   )}
-                  {isOpen && (
-                    <div className="log-box">{t.logs.join('\n') || '暂无日志'}</div>
-                  )}
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      {t.version ? `耗时 ${(t.version.durationMs / 1000).toFixed(1)}s · 点击图片可放大` : t.stage || ''}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      style={{ padding: '2px 7px', fontSize: 11 }}
+                      onClick={() => setExpandedTaskId(isOpen ? null : t.id)}
+                    >
+                      {isOpen ? '收起诊断' : '诊断详情'}
+                    </button>
+                  </div>
+
+                  {isOpen && <div className="log-box">{t.logs.join('\n') || '暂无诊断记录'}</div>}
                 </div>
               )
             })}

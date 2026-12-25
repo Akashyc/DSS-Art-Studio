@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -20,7 +21,12 @@ import {
 } from '../execution/downloader.js'
 import { taskQueue } from '../execution/queue.js'
 import { sampleSystemResources } from '../execution/resources.js'
-import { deleteArtworkVersion, listArtworkVersions } from '../execution/versions.js'
+import {
+  deleteArtworkVersion,
+  getActiveOutputRoot,
+  listArtworkVersions,
+  saveActiveOutputRoot
+} from '../execution/versions.js'
 import {
   HARDWARE_PROFILES,
   loadActiveHardwareProfile,
@@ -205,6 +211,22 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, result)
     }
 
+    // Output directory settings
+    if (req.method === 'GET' && pathname === '/api/settings/output-dir') {
+      return sendJson(res, 200, { outputDir: getActiveOutputRoot(), defaultOutputDir: OUTPUTS_ROOT })
+    }
+    if (req.method === 'POST' && pathname === '/api/settings/output-dir') {
+      const body = await readJsonBody<{ outputDir: string }>(req)
+      const saved = saveActiveOutputRoot(body.outputDir || '')
+      return sendJson(res, 200, { outputDir: saved, defaultOutputDir: OUTPUTS_ROOT })
+    }
+    if (req.method === 'POST' && pathname === '/api/settings/output-dir/open') {
+      const dir = getActiveOutputRoot()
+      fs.mkdirSync(dir, { recursive: true })
+      spawn('explorer.exe', [dir], { detached: true, stdio: 'ignore' }).unref()
+      return sendJson(res, 200, { ok: true, outputDir: dir })
+    }
+
     // Engine doctor
     if (req.method === 'GET' && pathname === '/api/engines/doctor') {
       return sendJson(res, 200, await taskQueue.doctorAll())
@@ -288,7 +310,8 @@ const server = http.createServer(async (req, res) => {
     // Safe static file serving for outputs & inputs
     if (req.method === 'GET' && pathname.startsWith('/files/outputs/')) {
       const rel = pathname.slice('/files/outputs/'.length)
-      const full = assertInsideRoot(path.join(OUTPUTS_ROOT, rel), OUTPUTS_ROOT, '作品文件')
+      const outputRoot = getActiveOutputRoot()
+      const full = assertInsideRoot(path.join(outputRoot, rel), outputRoot, '作品文件')
       return serveFile(res, full, req)
     }
     if (req.method === 'GET' && pathname.startsWith('/files/inputs/')) {

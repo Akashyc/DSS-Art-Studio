@@ -53,6 +53,13 @@ export const api = {
       codexCmd: string
       tools: Array<{ name: string; desc: string }>
     }>('/api/mcp/config'),
+  getOutputDir: () => requestJson<{ outputDir: string; defaultOutputDir: string }>('/api/settings/output-dir'),
+  saveOutputDir: (outputDir: string) =>
+    requestJson<{ outputDir: string; defaultOutputDir: string }>('/api/settings/output-dir', {
+      method: 'POST',
+      body: JSON.stringify({ outputDir })
+    }),
+  openOutputDir: () => requestJson<{ ok: boolean; outputDir: string }>('/api/settings/output-dir/open', { method: 'POST' }),
   uploadInput: (dataUrl: string, kind: 'input' | 'mask' = 'input') =>
     requestJson<{ filename: string; fullPath: string; url: string; sizeBytes: number }>('/api/inputs/upload', {
       method: 'POST',

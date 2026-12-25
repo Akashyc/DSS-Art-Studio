@@ -141,7 +141,7 @@ export const AssetLibrary: React.FC<AssetLibraryProps> = ({ inventory, hardware,
         {doctor && (
           <div className="row-3" style={{ marginTop: 12 }}>
             {(['tela', 'krea2', 'moss'] as EngineId[]).map((id) => (
-              <div key={id} style={{ padding: 10, borderRadius: 10, background: 'rgba(8,10,17,0.8)', border: '1px solid var(--border)' }}>
+              <div key={id} style={{ padding: 12, borderRadius: 11, background: 'var(--bg-card-subtle)', border: '1px solid var(--border)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
                   <strong style={{ fontSize: 13 }}>{id.toUpperCase()}</strong>
                   <span className={`badge ${doctor[id].ok ? 'badge-ok' : 'badge-warn'}`}>
@@ -218,9 +218,9 @@ export const AssetLibrary: React.FC<AssetLibraryProps> = ({ inventory, hardware,
                   <div
                     key={item.entry.id}
                     style={{
-                      padding: 14,
-                      borderRadius: 12,
-                      background: 'rgba(10, 14, 24, 0.86)',
+                      padding: 15,
+                      borderRadius: 13,
+                      background: 'var(--bg-card-subtle)',
                       border: '1px solid var(--border)',
                       display: 'flex',
                       flexDirection: 'column',

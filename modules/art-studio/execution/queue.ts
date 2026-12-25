@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
-import { DERIVED_ROOT, OUTPUTS_ROOT, type EngineId } from '../config.js'
+import { DERIVED_ROOT, type EngineId } from '../config.js'
 import { loadActiveHardwareProfile } from '../rules/hardware.js'
 import { validateGenerationRequest, type GenerationRequest } from '../rules/validator.js'
 import { krea2Adapter } from './engines/krea2.js'
@@ -20,6 +20,8 @@ export interface StudioTask {
   startedAt?: string
   finishedAt?: string
   status: TaskStatus
+  progress: number
+  stage: string
   request: GenerationRequest
   hardwareProfileId: string
   logs: string[]
@@ -27,6 +29,37 @@ export interface StudioTask {
   version?: ArtworkVersion
   dryRunOutput?: string
   commandPreview?: string
+}
+
+function inferProgressFromLine(line: string, current: number): { progress?: number; stage?: string } {
+  const lower = line.toLowerCase()
+  const stepMatch = /(?:step|denois(?:e|ing)|sampling)\s*[:=]?\s*(\d+)\s*[/／]\s*(\d+)/i.exec(line)
+  if (stepMatch) {
+    const cur = Number(stepMatch[1])
+    const tot = Math.max(1, Number(stepMatch[2]))
+    return {
+      progress: Math.min(92, Math.max(25, Math.round(25 + (cur / tot) * 65))),
+      stage: `正在采样去噪 (${cur}/${tot})`
+    }
+  }
+  const pctMatch = /(\d{1,3})\s*%/.exec(line)
+  if (pctMatch) {
+    const pct = Math.min(96, Math.max(10, Number(pctMatch[1])))
+    return { progress: Math.max(current, pct) }
+  }
+  if (lower.includes('text') && (lower.includes('encod') || lower.includes('load'))) {
+    return { progress: Math.max(current, 18), stage: '正在编码提示词...' }
+  }
+  if (lower.includes('vae') && (lower.includes('decod') || lower.includes('load'))) {
+    return { progress: Math.max(current, 92), stage: '正在 VAE 解码输出...' }
+  }
+  if (lower.includes('checkpoint') || lower.includes('dit') || lower.includes('loading')) {
+    return { progress: Math.max(current, 12), stage: '正在加载模型权重...' }
+  }
+  if (lower.includes('ffmpeg') || lower.includes('mux') || lower.includes('saving') || lower.includes('wrote')) {
+    return { progress: Math.max(current, 96), stage: '正在封装成品文件...' }
+  }
+  return {}
 }
 
 const ADAPTERS: Record<EngineId, EngineAdapter> = {
@@ -68,6 +101,8 @@ class SingleGpuQueue extends EventEmitter {
       id,
       createdAt: new Date().toISOString(),
       status: 'queued',
+      progress: 0,
+      stage: '排队等待显卡...',
       request,
       hardwareProfileId: profile.id,
       logs: [`[队列] 已提交 ${request.engine.toUpperCase()} · ${request.mode}（档位：${profile.name}）`]
@@ -111,6 +146,8 @@ class SingleGpuQueue extends EventEmitter {
     this.activeId = nextId
     this.activeAbort = new AbortController()
     task.status = 'running'
+    task.progress = 5
+    task.stage = task.request.dryRun ? '正在执行参数预检...' : '正在准备环境与显存...'
     task.startedAt = new Date().toISOString()
 
     const profile = loadActiveHardwareProfile()
@@ -136,8 +173,8 @@ class SingleGpuQueue extends EventEmitter {
         }
       }
 
-      const { id: versionId, dir: outputDir } = task.request.dryRun
-        ? { id: `dry-${task.id}`, dir: tempDir }
+      const { id: versionId, dir: outputDir, root: outputRoot } = task.request.dryRun
+        ? { id: `dry-${task.id}`, dir: tempDir, root: tempDir }
         : allocateVersionDir()
 
       const adapter = ADAPTERS[task.request.engine]
@@ -152,6 +189,9 @@ class SingleGpuQueue extends EventEmitter {
         onLog: (line) => {
           task.logs.push(line)
           if (task.logs.length > 300) task.logs.shift()
+          const inferred = inferProgressFromLine(line, task.progress)
+          if (inferred.progress !== undefined) task.progress = inferred.progress
+          if (inferred.stage) task.stage = inferred.stage
           this.emit('task', task)
         }
       })
@@ -161,6 +201,8 @@ class SingleGpuQueue extends EventEmitter {
 
       if (result.dryRunOnly) {
         task.dryRunOutput = result.stdoutSummary
+        task.progress = 100
+        task.stage = '预检通过'
         task.logs.push('[预检] 参数与模型检查完成（未实际生成文件）。')
       } else {
         const stat = fs.statSync(result.outputPath)
@@ -171,7 +213,7 @@ class SingleGpuQueue extends EventEmitter {
           mode: task.request.mode,
           mediaType: result.mediaType,
           filename: path.basename(result.outputPath),
-          relativePath: path.relative(OUTPUTS_ROOT, result.outputPath).replace(/\\/g, '/'),
+          relativePath: path.relative(outputRoot, result.outputPath).replace(/\\/g, '/'),
           fullPath: result.outputPath,
           sizeBytes: stat.size,
           durationMs: Date.now() - startedMs,
@@ -182,6 +224,8 @@ class SingleGpuQueue extends EventEmitter {
         }
         saveArtworkMeta(version)
         task.version = version
+        task.progress = 100
+        task.stage = '生成完成'
         task.logs.push(`[交付] 已保存作品版本 ${version.id}（${(stat.size / 1024 / 1024).toFixed(2)} MB）。`)
         this.emit('gallery-changed', version)
       }
@@ -191,6 +235,7 @@ class SingleGpuQueue extends EventEmitter {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       task.status = this.activeAbort.signal.aborted ? 'cancelled' : 'failed'
+      task.stage = task.status === 'cancelled' ? '已取消' : '生成失败'
       task.error = message
       task.finishedAt = new Date().toISOString()
       task.logs.push(`[结束] ${message}`)

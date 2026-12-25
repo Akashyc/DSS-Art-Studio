@@ -16,6 +16,7 @@ export const WEB_DIST_ROOT = path.join(PROJECT_ROOT, 'dist', 'web')
 
 export const PROXY_FILE = path.join(SETTINGS_ROOT, 'download-proxy.txt')
 export const HARDWARE_PROFILE_FILE = path.join(SETTINGS_ROOT, 'hardware-profile.json')
+export const STUDIO_PREFS_FILE = path.join(SETTINGS_ROOT, 'studio-prefs.json')
 
 export const ENGINE_DIRS = {
   tela: path.join(ENGINES_ROOT, 'tela'),

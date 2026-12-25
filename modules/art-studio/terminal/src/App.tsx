@@ -3,6 +3,7 @@ import { api } from './api'
 import { AgentMcpPanel } from './components/AgentMcpPanel'
 import { AssetLibrary } from './components/AssetLibrary'
 import { GalleryPanel } from './components/GalleryPanel'
+import { ImageLightbox, type LightboxImage } from './components/ImageLightbox'
 import { StudioPanel, type ChainedInput } from './components/StudioPanel'
 import type {
   ArtworkVersion,
@@ -14,16 +15,59 @@ import type {
 } from './types'
 
 type TabId = 'studio' | 'assets' | 'gallery' | 'mcp'
+type ThemeMode = 'dark' | 'light'
+
+class PanelErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props)
+    this.state = { hasError: false, message: '' }
+  }
+  static getDerivedStateFromError(err: Error) {
+    return { hasError: true, message: err?.message || '页面渲染异常' }
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="card">
+          <h3 className="card-title">当前板块渲染遇到异常</h3>
+          <p className="card-sub" style={{ marginTop: 8 }}>{this.state.message}</p>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            style={{ marginTop: 12 }}
+            onClick={() => this.setState({ hasError: false, message: '' })}
+          >
+            重试加载
+          </button>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
 
 export const App: React.FC = () => {
   const [tab, setTab] = useState<TabId>('studio')
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    const saved = window.localStorage.getItem('dss-art-studio-theme')
+    return saved === 'light' ? 'light' : 'dark'
+  })
   const [inventory, setInventory] = useState<AssetInventoryResponse | null>(null)
   const [hardware, setHardware] = useState<{ active: HardwareProfile; profiles: HardwareProfile[] } | null>(null)
   const [resources, setResources] = useState<SystemResources | null>(null)
   const [tasks, setTasks] = useState<StudioTask[]>([])
   const [gallery, setGallery] = useState<ArtworkVersion[]>([])
   const [chainedInput, setChainedInput] = useState<ChainedInput | null>(null)
+  const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null)
   const [toast, setToast] = useState<string>('')
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    window.localStorage.setItem('dss-art-studio-theme', theme)
+  }, [theme])
 
   const showToast = useCallback((msg: string) => {
     setToast(msg)
@@ -116,70 +160,86 @@ export const App: React.FC = () => {
           </button>
         </nav>
 
-        <div className="resource-pill">
-          {resources?.gpuAvailable ? (
-            <>
-              <span>
-                显存 <strong>{(resources.vramUsedMiB / 1024).toFixed(1)}</strong> / {(resources.vramTotalMiB / 1024).toFixed(1)} GiB
-              </span>
-              <div className="vram-bar">
-                <div className="vram-bar-fill" style={{ width: `${vramPct}%` }} />
-              </div>
-              <span>
-                内存 <strong>{resources.ramUsedGiB}</strong>/{resources.ramTotalGiB} GiB
-              </span>
-              {resources.diskFreeGiB !== null && (
+        <div className="topbar-right">
+          <div className="resource-pill">
+            {resources?.gpuAvailable ? (
+              <>
                 <span>
-                  磁盘余 <strong>{resources.diskFreeGiB}</strong> GiB
+                  显存 <strong>{(resources.vramUsedMiB / 1024).toFixed(1)}</strong> / {(resources.vramTotalMiB / 1024).toFixed(1)} GiB
                 </span>
-              )}
-            </>
-          ) : (
-            <span>正在采样硬件资源...</span>
-          )}
+                <div className="vram-bar">
+                  <div className="vram-bar-fill" style={{ width: `${vramPct}%` }} />
+                </div>
+                <span>
+                  内存 <strong>{resources.ramUsedGiB}</strong>/{resources.ramTotalGiB} GiB
+                </span>
+                {resources.diskFreeGiB !== null && (
+                  <span>
+                    磁盘余 <strong>{resources.diskFreeGiB}</strong> GiB
+                  </span>
+                )}
+              </>
+            ) : (
+              <span>正在采样硬件资源...</span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className="theme-toggle"
+            title={theme === 'dark' ? '切换到亮色模式' : '切换到暗色模式'}
+            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          >
+            {theme === 'dark' ? '☀' : '🌙'}
+          </button>
         </div>
       </header>
 
       <main className="main-content">
-        {tab === 'studio' && (
-          <StudioPanel
-            inventory={inventory}
-            hardware={hardware?.active || null}
-            tasks={tasks}
-            chainedInput={chainedInput}
-            onConsumeChained={() => setChainedInput(null)}
-            onToast={showToast}
-            onGoAssets={() => setTab('assets')}
-          />
-        )}
-        {tab === 'assets' && (
-          <AssetLibrary
-            inventory={inventory}
-            hardware={hardware}
-            onRefresh={async () => {
-              const inv = await api.scanAssets()
-              const hw = await api.getHardware()
-              setInventory((prev) => ({ ...inv, proxy: prev?.proxy || { proxy: '', useHfMirror: false } }))
-              setHardware(hw)
-            }}
-            onToast={showToast}
-          />
-        )}
-        {tab === 'gallery' && (
-          <GalleryPanel
-            items={gallery}
-            onChain={(input) => {
-              setChainedInput(input)
-              setTab('studio')
-              showToast(`已将作品 ${input.sourceVersionId} 送入创作台！`)
-            }}
-            onRefresh={async () => setGallery(await api.listGallery())}
-            onToast={showToast}
-          />
-        )}
-        {tab === 'mcp' && <AgentMcpPanel onToast={showToast} />}
+        <PanelErrorBoundary key={tab}>
+          {tab === 'studio' && (
+            <StudioPanel
+              inventory={inventory}
+              hardware={hardware?.active || null}
+              tasks={tasks}
+              chainedInput={chainedInput}
+              onConsumeChained={() => setChainedInput(null)}
+              onToast={showToast}
+              onGoAssets={() => setTab('assets')}
+              onPreviewImage={setLightboxImage}
+            />
+          )}
+          {tab === 'assets' && (
+            <AssetLibrary
+              inventory={inventory}
+              hardware={hardware}
+              onRefresh={async () => {
+                const inv = await api.scanAssets()
+                const hw = await api.getHardware()
+                setInventory((prev) => ({ ...inv, proxy: prev?.proxy || { proxy: '', useHfMirror: false } }))
+                setHardware(hw)
+              }}
+              onToast={showToast}
+            />
+          )}
+          {tab === 'gallery' && (
+            <GalleryPanel
+              items={gallery}
+              onChain={(input) => {
+                setChainedInput(input)
+                setTab('studio')
+                showToast(`已将作品 ${input.sourceVersionId} 送入创作台！`)
+              }}
+              onRefresh={async () => setGallery(await api.listGallery())}
+              onToast={showToast}
+              onPreviewImage={setLightboxImage}
+            />
+          )}
+          {tab === 'mcp' && <AgentMcpPanel onToast={showToast} />}
+        </PanelErrorBoundary>
       </main>
 
+      <ImageLightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
       {toast && <div className="toast">{toast}</div>}
     </div>
   )

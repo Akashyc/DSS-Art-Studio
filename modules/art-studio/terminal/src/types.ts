@@ -173,6 +173,8 @@ export interface StudioTask {
   startedAt?: string
   finishedAt?: string
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+  progress?: number
+  stage?: string
   request: Record<string, unknown> & { engine: EngineId; mode: TaskMode; prompt: string; dryRun?: boolean }
   hardwareProfileId: string
   logs: string[]

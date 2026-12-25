@@ -22,31 +22,37 @@ export const mossAdapter: EngineAdapter = {
       }
     }
     try {
-      const { stdout, stderr } = await execFileAsync(exe, ['--help'], { timeout: 10000, windowsHide: true })
-      const preview = [stdout, stderr].filter(Boolean).join('\n').split(/\r?\n/).slice(0, 8).join('\n')
+      const { stdout, stderr } = await execFileAsync(exe, ['--version'], {
+        cwd: path.dirname(exe),
+        env: { ...process.env, PATH: `${path.dirname(exe)};${ENGINE_DIRS.moss};${process.env.PATH || ''}` },
+        timeout: 10000,
+        windowsHide: true
+      })
+      const preview = [stdout, stderr].filter(Boolean).join('\n').trim()
       return {
         engine: 'moss',
         ok: true,
         binaryPath: exe,
-        summary: 'MossInfer (moss-infer.exe) 就绪',
-        details: preview
+        summary: `MossInfer 就绪 (${preview || 'v2.4.0'})`,
+        details: preview || exe
       }
     } catch (err) {
-      const e = err as { message?: string }
+      const e = err as { stdout?: string; stderr?: string; message?: string }
       return {
         engine: 'moss',
         ok: false,
         binaryPath: exe,
         summary: 'moss-infer.exe 启动异常',
-        details: e.message || '无法执行 moss-infer.exe'
+        details: [e.stdout, e.stderr, e.message].filter(Boolean).join('\n').trim()
       }
     }
   },
 
   async run(ctx: EngineRunContext): Promise<EngineRunResult> {
     const exe = assertEngineBinary('moss', 'moss-infer.exe')
-    const { request, profile, outputDir, signal, onLog } = ctx
+    const { request, profile, outputDir, tempDir, signal, onLog } = ctx
     fs.mkdirSync(outputDir, { recursive: true })
+    fs.mkdirSync(tempDir, { recursive: true })
 
     const diffusionFile = request.diffusionFile || 'moss_image_sft_int8_convrot.safetensors'
     const textEncoderFile = request.textEncoderFile || 'qwen3.5_9b_w4a8_gptq.safetensors'
@@ -55,7 +61,7 @@ export const mossAdapter: EngineAdapter = {
     const diffusionPath = assertModelFile('moss', 'diffusion_models', diffusionFile)
     const textEncoderPath = assertModelFile('moss', 'text_encoders', textEncoderFile)
     const vaePath = assertModelFile('moss', 'vae', vaeFile)
-    const tokenizerDir = path.join(MODEL_DIRS.moss, 'config')
+    const configDir = path.join(MODEL_DIRS.moss, 'config')
     assertModelFile('moss', 'config', 'tokenizer.json')
 
     const outputFile = path.join(outputDir, 'output.png')
@@ -63,24 +69,34 @@ export const mossAdapter: EngineAdapter = {
     const height = request.height ?? profile.moss.defaultHeight
     const steps = request.steps ?? 20
     const cfg = request.cfg ?? 4.0
-    const seed = request.seed && request.seed > 0 ? request.seed : Math.floor(Math.random() * 2147483647)
+    const seed = request.seed && request.seed > 0 ? request.seed : -1
+    const memMode = profile.vramGb <= 8 ? 'min_memory' : profile.vramGb <= 16 ? 'balanced' : 'max_speed'
 
+    // MossInfer 2.4.0 uses `generate` for rendering and `check` for dry-run preflight
+    const subcommand = request.dryRun ? 'check' : 'generate'
     const args: string[] = [
-      '--model', diffusionPath,
-      '--text-encoder', textEncoderPath,
+      subcommand,
+      '--model', configDir,
+      '--dit', diffusionPath,
+      '--te', textEncoderPath,
       '--vae', vaePath,
-      '--tokenizer-dir', tokenizerDir,
+      '--tier', 'high',
+      '--mode', memMode,
+      '--vram-budget', String(profile.vramGb),
+      '--cache-dir', tempDir,
       '--prompt', request.prompt.trim(),
       '--width', String(width),
       '--height', String(height),
       '--steps', String(steps),
       '--cfg', String(cfg),
-      '--seed', String(seed),
-      '--output', outputFile
+      '--seed', String(seed)
     ]
 
+    if (!request.dryRun) {
+      args.push('-o', outputFile)
+    }
     if (request.negativePrompt?.trim()) {
-      args.push('--negative-prompt', request.negativePrompt.trim())
+      args.push('--negative', request.negativePrompt.trim())
     }
     if (request.mode === 'moss-img2img' || request.mode === 'moss-inpaint') {
       const canvas = assertDataFile(request.canvasPath!, '原图底图')
@@ -92,42 +108,37 @@ export const mossAdapter: EngineAdapter = {
     }
     if (request.mode === 'moss-ref-edit' && request.refPaths) {
       for (const ref of request.refPaths) {
-        args.push('--ref', assertDataFile(ref, '参考图片'))
+        args.push('--reference', assertDataFile(ref, '参考图片'))
       }
     }
     if (request.loras && request.loras.length > 0) {
       for (const lora of request.loras) {
         const loraPath = assertModelFile('moss', 'loras', lora.file)
-        args.push('--lora', `${loraPath}:${lora.strength}`)
+        args.push('--lora', loraPath, '--lora-scale', String(lora.strength))
       }
     }
 
     const commandPreview = `moss-infer.exe ${args.map((a) => (a.includes(' ') ? `"${a}"` : a)).join(' ')}`
     onLog(`[MOSS] 执行命令: ${commandPreview}`)
 
-    if (request.dryRun) {
-      return {
-        outputPath: '',
-        mediaType: 'image',
-        commandPreview,
-        dryRunOnly: true,
-        stdoutSummary: 'MOSS-Image 参数与模型文件校验通过（dry-run）。'
-      }
-    }
-
+    let stdoutAll = ''
+    let stderrAll = ''
     const code = await new Promise<number>((resolve, reject) => {
       const child = spawn(exe, args, {
-        cwd: ENGINE_DIRS.moss,
-        env: { ...process.env, PATH: `${ENGINE_DIRS.moss};${process.env.PATH || ''}` },
+        cwd: path.dirname(exe),
+        env: { ...process.env, PATH: `${path.dirname(exe)};${ENGINE_DIRS.moss};${process.env.PATH || ''}` },
         windowsHide: true
       })
-      const push = (chunk: Buffer) => {
-        for (const line of chunk.toString('utf-8').split(/\r?\n/)) {
+      const push = (chunk: Buffer, isErr: boolean) => {
+        const text = chunk.toString('utf-8')
+        if (isErr) stderrAll += text
+        else stdoutAll += text
+        for (const line of text.split(/\r?\n/)) {
           if (line.trim()) onLog(line.trim())
         }
       }
-      child.stdout.on('data', push)
-      child.stderr.on('data', push)
+      child.stdout.on('data', (d) => push(d, false))
+      child.stderr.on('data', (d) => push(d, true))
       const onAbort = () => {
         child.kill('SIGTERM')
         reject(new Error('任务已取消'))
@@ -144,7 +155,16 @@ export const mossAdapter: EngineAdapter = {
     })
 
     if (code !== 0) {
-      throw new Error(`MOSS (moss-infer) 执行失败，退出码 ${code}`)
+      throw new Error(`MOSS (moss-infer) 执行失败 (exit ${code})：${(stderrAll || stdoutAll).slice(-500)}`)
+    }
+    if (request.dryRun) {
+      return {
+        outputPath: '',
+        mediaType: 'image',
+        commandPreview,
+        dryRunOnly: true,
+        stdoutSummary: [stdoutAll, stderrAll].filter(Boolean).join('\n').trim()
+      }
     }
     if (!fs.existsSync(outputFile)) {
       throw new Error(`MOSS 未生成输出文件：${outputFile}`)

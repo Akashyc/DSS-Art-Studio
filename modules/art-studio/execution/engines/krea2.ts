@@ -22,7 +22,12 @@ export const krea2Adapter: EngineAdapter = {
       }
     }
     try {
-      const { stdout, stderr } = await execFileAsync(exe, ['--help'], { timeout: 10000, windowsHide: true })
+      const { stdout, stderr } = await execFileAsync(exe, ['--help'], {
+        cwd: path.dirname(exe),
+        env: { ...process.env, PATH: `${path.dirname(exe)};${ENGINE_DIRS.krea2};${process.env.PATH || ''}` },
+        timeout: 10000,
+        windowsHide: true
+      })
       const preview = [stdout, stderr].filter(Boolean).join('\n').split(/\r?\n/).slice(0, 8).join('\n')
       return {
         engine: 'krea2',
@@ -32,13 +37,16 @@ export const krea2Adapter: EngineAdapter = {
         details: preview
       }
     } catch (err) {
-      const e = err as { message?: string }
+      const e = err as { code?: number | string; message?: string }
+      const missingDll = e.code === 3221225781 || e.code === -1073741515
       return {
         engine: 'krea2',
         ok: false,
         binaryPath: exe,
-        summary: 'sd-cli.exe 启动异常',
-        details: e.message || '无法执行 sd-cli.exe'
+        summary: missingDll ? '缺少 CUDA 12 运行库 DLL (cudart64_12.dll)' : 'sd-cli.exe 启动异常',
+        details: missingDll
+          ? '请在「引擎与模型中心」点击 stable-diffusion.cpp 的「一键下载」或手动下载 cudart-sd-bin-win-cu12-x64.zip 解压至同目录。'
+          : e.message || '无法执行 sd-cli.exe'
       }
     }
   },
@@ -117,8 +125,8 @@ export const krea2Adapter: EngineAdapter = {
 
     const code = await new Promise<number>((resolve, reject) => {
       const child = spawn(exe, args, {
-        cwd: ENGINE_DIRS.krea2,
-        env: { ...process.env, PATH: `${ENGINE_DIRS.krea2};${process.env.PATH || ''}` },
+        cwd: path.dirname(exe),
+        env: { ...process.env, PATH: `${path.dirname(exe)};${ENGINE_DIRS.krea2};${process.env.PATH || ''}` },
         windowsHide: true
       })
       const push = (chunk: Buffer) => {

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { api } from './api'
+import { AgentMcpPanel } from './components/AgentMcpPanel'
 import { AssetLibrary } from './components/AssetLibrary'
 import { GalleryPanel } from './components/GalleryPanel'
 import { StudioPanel, type ChainedInput } from './components/StudioPanel'
@@ -12,7 +13,7 @@ import type {
   SystemResources
 } from './types'
 
-type TabId = 'studio' | 'assets' | 'gallery'
+type TabId = 'studio' | 'assets' | 'gallery' | 'mcp'
 
 export const App: React.FC = () => {
   const [tab, setTab] = useState<TabId>('studio')
@@ -110,6 +111,9 @@ export const App: React.FC = () => {
           <button type="button" className={`nav-tab ${tab === 'gallery' ? 'active' : ''}`} onClick={() => setTab('gallery')}>
             作品版本库 ({gallery.length})
           </button>
+          <button type="button" className={`nav-tab ${tab === 'mcp' ? 'active' : ''}`} onClick={() => setTab('mcp')}>
+            Agent 连接 (MCP)
+          </button>
         </nav>
 
         <div className="resource-pill">
@@ -173,6 +177,7 @@ export const App: React.FC = () => {
             onToast={showToast}
           />
         )}
+        {tab === 'mcp' && <AgentMcpPanel onToast={showToast} />}
       </main>
 
       {toast && <div className="toast">{toast}</div>}

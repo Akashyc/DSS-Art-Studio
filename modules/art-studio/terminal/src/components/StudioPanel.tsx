@@ -392,22 +392,50 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
 
           {/* 尺寸与采样参数 */}
           {mode !== 'tela-upscale' && (
-            <div className="row-4 field">
-              <div>
-                <div className="field-label">宽 (px)</div>
-                <input className="input" type="number" step={16} value={width} onChange={(e) => setWidth(Number(e.target.value))} />
+            <div className="field">
+              <div className="field-label">
+                <span>画幅尺寸（{engine === 'tela' ? 'Tela 要求宽高为 32 的倍数' : '要求宽高为 16 的倍数'}）</span>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {[
+                    { label: '768×1024', w: 768, h: 1024 },
+                    { label: '1024×768', w: 1024, h: 768 },
+                    { label: '1024×1024', w: 1024, h: 1024 },
+                    { label: '864×480 视频', w: 864, h: 480 },
+                    { label: '1280×736 16:9', w: 1280, h: 736 },
+                    { label: '1920×1088', w: 1920, h: 1088 }
+                  ].map((sz) => (
+                    <button
+                      key={sz.label}
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ padding: '2px 8px', fontSize: 11 }}
+                      onClick={() => {
+                        setWidth(sz.w)
+                        setHeight(sz.h)
+                      }}
+                    >
+                      {sz.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div>
-                <div className="field-label">高 (px)</div>
-                <input className="input" type="number" step={16} value={height} onChange={(e) => setHeight(Number(e.target.value))} />
-              </div>
-              <div>
-                <div className="field-label">步数 (Steps)</div>
-                <input className="input" type="number" min={1} max={100} value={steps} onChange={(e) => setSteps(Number(e.target.value))} />
-              </div>
-              <div>
-                <div className="field-label">随机种子 (0=随机)</div>
-                <input className="input" type="number" min={0} value={seed} onChange={(e) => setSeed(Number(e.target.value))} />
+              <div className="row-4">
+                <div>
+                  <div className="field-label">宽 (px)</div>
+                  <input className="input" type="number" step={engine === 'tela' ? 32 : 16} value={width} onChange={(e) => setWidth(Number(e.target.value))} />
+                </div>
+                <div>
+                  <div className="field-label">高 (px)</div>
+                  <input className="input" type="number" step={engine === 'tela' ? 32 : 16} value={height} onChange={(e) => setHeight(Number(e.target.value))} />
+                </div>
+                <div>
+                  <div className="field-label">步数 (Steps)</div>
+                  <input className="input" type="number" min={1} max={100} value={steps} onChange={(e) => setSteps(Number(e.target.value))} />
+                </div>
+                <div>
+                  <div className="field-label">随机种子 (0=随机)</div>
+                  <input className="input" type="number" min={0} value={seed} onChange={(e) => setSeed(Number(e.target.value))} />
+                </div>
               </div>
             </div>
           )}

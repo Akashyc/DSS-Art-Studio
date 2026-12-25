@@ -103,9 +103,21 @@ export const ASSET_CATALOG: CatalogEntry[] = [
         targetDir: ENGINE_DIRS.krea2,
         url: 'https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1300-43c763e/sd-master-43c763e-bin-win-cuda12-x64.zip',
         guideUrl: 'https://github.com/leejet/stable-diffusion.cpp/releases/tag/master-1300-43c763e',
+        expectedSize: 450326547,
         extractZip: true,
         verifyRelativePath: 'sd-cli.exe',
-        note: '如果本机未安装 CUDA 12 运行库，还可在同一 Release 页面下载 cudart-sd-bin-win-cu12-x64.zip 解压到同目录。'
+        note: '主程序包（含 sd-cli.exe、ggml-cuda.dll）。'
+      },
+      {
+        id: 'sd-cpp-cudart12',
+        filename: 'cudart-sd-bin-win-cu12-x64.zip',
+        targetDir: ENGINE_DIRS.krea2,
+        url: 'https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1300-43c763e/cudart-sd-bin-win-cu12-x64.zip',
+        guideUrl: 'https://github.com/leejet/stable-diffusion.cpp/releases/tag/master-1300-43c763e',
+        expectedSize: 563452046,
+        extractZip: true,
+        verifyRelativePath: 'cudart64_12.dll',
+        note: 'CUDA 12 运行库（cudart64_12.dll / cublas64_12.dll），必须解压到与 sd-cli.exe 同一目录，否则 sd-cli.exe 会因缺少 DLL 闪退。'
       }
     ]
   },

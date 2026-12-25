@@ -146,6 +146,14 @@ export function validateGenerationRequest(req: GenerationRequest, profile: Hardw
   if (w < 256 || h < 256 || w > 4096 || h > 4096) {
     throw new ValidationError(`画幅尺寸 ${w}×${h} 超出合理范围（256–4096）。`)
   }
+  const align = req.engine === 'tela' ? 32 : 16
+  if (req.mode !== 'tela-upscale' && (w % align !== 0 || h % align !== 0)) {
+    const rw = Math.round(w / align) * align
+    const rh = Math.round(h / align) * align
+    throw new ValidationError(
+      `${req.engine.toUpperCase()} 要求宽高必须为 ${align} 的倍数（当前 ${w}×${h} 不满足，建议改为 ${rw}×${rh}）。`
+    )
+  }
   if (req.engine === 'krea2' && w * h > profile.krea2.maxPixels) {
     throw new ValidationError(`当前硬件档位（${profile.name}）下 Krea2 单图最大像素为 ${profile.krea2.maxPixels}，请适当调小尺寸。`)
   }

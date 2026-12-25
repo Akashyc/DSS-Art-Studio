@@ -6,6 +6,7 @@ import {
   DATA_ROOT,
   INPUTS_ROOT,
   OUTPUTS_ROOT,
+  PROJECT_ROOT,
   SERVER_HOST,
   SERVER_PORT,
   WEB_DIST_ROOT
@@ -207,6 +208,38 @@ const server = http.createServer(async (req, res) => {
     // Engine doctor
     if (req.method === 'GET' && pathname === '/api/engines/doctor') {
       return sendJson(res, 200, await taskQueue.doctorAll())
+    }
+
+    // MCP connection config
+    if (req.method === 'GET' && pathname === '/api/mcp/config') {
+      const mcpEntry = path.join(PROJECT_ROOT, 'modules', 'art-studio', 'mcp', 'server.ts')
+      const tsxBin = path.join(PROJECT_ROOT, 'node_modules', '.bin', 'tsx.cmd')
+      const genericJson = {
+        mcpServers: {
+          dss_art_studio: {
+            command: tsxBin,
+            args: [mcpEntry],
+            cwd: PROJECT_ROOT,
+            env: {
+              DSS_ART_STUDIO_URL: `http://${SERVER_HOST}:${SERVER_PORT}`
+            }
+          }
+        }
+      }
+      const codexCmd = `codex -c 'mcp_servers.dss_art_studio.command="${tsxBin.replace(/\\/g, '\\\\')}"' -c 'mcp_servers.dss_art_studio.args=["${mcpEntry.replace(/\\/g, '\\\\')}"]' -c 'mcp_servers.dss_art_studio.cwd="${PROJECT_ROOT.replace(/\\/g, '\\\\')}"'`
+      return sendJson(res, 200, {
+        serviceUrl: `http://${SERVER_HOST}:${SERVER_PORT}`,
+        entryPath: mcpEntry,
+        genericJson,
+        codexCmd,
+        tools: [
+          { name: 'art_capabilities', desc: '查询就绪引擎、模型、LoRA 清单、推荐搭配与硬件档位' },
+          { name: 'art_generate', desc: '提交 Tela / Krea2 / MOSS 生图、改图、视频或 2x 超分任务' },
+          { name: 'art_task_status', desc: '查看任务队列状态、实时日志与成品路径' },
+          { name: 'art_list_gallery', desc: '列出作品版本库与历史参数' },
+          { name: 'art_cancel_task', desc: '取消排队或运行中的任务' }
+        ]
+      })
     }
 
     // Upload input image or mask (base64 data URL)

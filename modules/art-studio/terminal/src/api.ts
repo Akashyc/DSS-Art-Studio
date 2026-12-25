@@ -45,6 +45,14 @@ export const api = {
     requestJson<{ active: HardwareProfile }>('/api/hardware', { method: 'POST', body: JSON.stringify({ profileId }) }),
   getResources: () => requestJson<SystemResources>('/api/resources'),
   doctorEngines: () => requestJson<Record<EngineId, EngineDoctorResult>>('/api/engines/doctor'),
+  getMcpConfig: () =>
+    requestJson<{
+      serviceUrl: string
+      entryPath: string
+      genericJson: Record<string, unknown>
+      codexCmd: string
+      tools: Array<{ name: string; desc: string }>
+    }>('/api/mcp/config'),
   uploadInput: (dataUrl: string, kind: 'input' | 'mask' = 'input') =>
     requestJson<{ filename: string; fullPath: string; url: string; sizeBytes: number }>('/api/inputs/upload', {
       method: 'POST',

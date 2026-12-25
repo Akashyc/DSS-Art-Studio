@@ -13,6 +13,7 @@ import { MaskCanvas } from './MaskCanvas'
 import type { LightboxImage } from './ImageLightbox'
 import type { UseLoraPayload } from './LoraCenterPanel'
 import { LoraPickerModal } from './LoraPickerModal'
+import { RefCropModal } from './RefCropModal'
 import { TaskQueueSidebar } from './TaskQueueSidebar'
 
 export interface ChainedInput {
@@ -118,6 +119,8 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   const [cfg, setCfg] = useState(1.0)
   const [seed, setSeed] = useState(0)
   const [batchCount, setBatchCount] = useState(1)
+  const [referenceMaxEdge, setReferenceMaxEdge] = useState<number>(1024)
+  const [cropRefIdx, setCropRefIdx] = useState<number | null>(null)
   const [frames, setFrames] = useState(73)
   const [denoise, setDenoise] = useState(0.75)
   const [audioMode, setAudioMode] = useState<'off' | 'sync' | 'keep'>('off')
@@ -540,6 +543,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
         cfg,
         seed,
         batchCount: mode !== 'tela-upscale' && mode !== 'tela-video' ? batchCount : 1,
+        referenceMaxEdge: mode === 'moss-ref-edit' ? referenceMaxEdge : undefined,
         frames,
         denoise,
         audioMode,
@@ -1033,10 +1037,23 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                 </label>
               </div>
               {refInputs.length > 0 && (
-                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: mode === 'moss-ref-edit' ? 10 : 0 }}>
                   {refInputs.map((r, i) => (
                     <div key={r.path} style={{ position: 'relative' }}>
-                      <img src={r.url} alt={`参考${i + 1}`} style={{ height: 68, borderRadius: 8, border: '1px solid var(--border)' }} />
+                      <img
+                        src={r.url}
+                        alt={`参考${i + 1}`}
+                        style={{ height: 84, borderRadius: 8, border: '1px solid var(--border)', display: 'block' }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        title="框选裁剪出人物主体（推荐用于多视图人设卡）"
+                        style={{ position: 'absolute', bottom: 3, left: 3, padding: '1px 6px', fontSize: 11, background: 'rgba(15,23,42,0.82)', color: '#fff', border: '1px solid rgba(255,255,255,0.22)' }}
+                        onClick={() => setCropRefIdx(i)}
+                      >
+                        ✂ 裁剪
+                      </button>
                       <button
                         type="button"
                         className="btn btn-sm btn-danger"
@@ -1049,11 +1066,52 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   ))}
                 </div>
               )}
+              {mode === 'moss-ref-edit' && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+                  <span style={{ fontSize: 12, color: 'var(--text-dim)', fontWeight: 600 }}>参考图解析精度：</span>
+                  <div className="size-chips">
+                    {[
+                      { val: 512, label: '512px · 省显存' },
+                      { val: 768, label: '768px · 均衡' },
+                      { val: 1024, label: '1024px · 高保真(推荐)' }
+                    ].map((opt) => (
+                      <button
+                        key={opt.val}
+                        type="button"
+                        className={`size-chip ${referenceMaxEdge === opt.val ? 'active' : ''}`}
+                        onClick={() => setReferenceMaxEdge(opt.val)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
           {/* LoRA 组合与强度 */}
-          {mode !== 'tela-upscale' && (
+          {mode !== 'tela-upscale' && (() => {
+            const isControlLora = (file: string, cat?: string) =>
+              cat === '控制' || /dwpose|openpose|depth|canny|controlnet|control_lora/i.test(file)
+            const isMossEditLora = (file: string) => /moss_image_edit_lora/i.test(file)
+            const enabledLoras = loras.filter((l) => l.file && l.enabled !== false)
+            const activeControlLoras =
+              engine === 'krea2'
+                ? enabledLoras.filter((l) => {
+                    const m = (localModels?.loras || []).find((f) => f.filename === l.file)
+                    return isControlLora(l.file, m?.category)
+                  })
+                : []
+            const mossEditEntry = enabledLoras.find((l) => isMossEditLora(l.file))
+            const mossNonEditLoras =
+              engine === 'moss' && mode === 'moss-ref-edit'
+                ? enabledLoras.filter((l) => !isMossEditLora(l.file))
+                : []
+            const mossNonEditSum = mossNonEditLoras.reduce((acc, l) => acc + Math.abs(l.strength || 0), 0)
+            const mossEditFileInLocal = (localModels?.loras || []).find((f) => isMossEditLora(f.filename))?.filename
+
+            return (
             <div className="field">
               <div className="field-label">
                 <span>LoRA 附加权重（跟随当前底模，已识别 {localModels?.loras.length || 0} 个本地文件）</span>
@@ -1065,6 +1123,122 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   + 海报挑选 LoRA
                 </button>
               </div>
+
+              {activeControlLoras.length > 0 && (
+                <div
+                  style={{
+                    marginBottom: 10,
+                    padding: '9px 12px',
+                    borderRadius: 10,
+                    background: 'var(--warn-bg)',
+                    border: '1px solid rgba(251, 191, 36, 0.42)',
+                    fontSize: 12,
+                    color: 'var(--text)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    flexWrap: 'wrap'
+                  }}
+                >
+                  <span>
+                    ⚠ 检测到已启用 <strong>控制类 LoRA</strong>（如 DWPose / OpenPose）。若参考图是普通彩图而非黑底骨架图，极易产生 16×16 马赛克色块！
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      setLoras((prev) =>
+                        prev.map((item) => {
+                          const m = (localModels?.loras || []).find((f) => f.filename === item.file)
+                          return isControlLora(item.file, m?.category) ? { ...item, enabled: false } : item
+                        })
+                      )
+                      onToast('已停用控制类 LoRA，避免普通参考图出马赛克色块。')
+                    }}
+                  >
+                    一键停用控制类 LoRA
+                  </button>
+                </div>
+              )}
+
+              {engine === 'moss' && mode === 'moss-ref-edit' && (!mossEditEntry || mossEditEntry.strength < 0.9) && (
+                <div
+                  style={{
+                    marginBottom: 10,
+                    padding: '9px 12px',
+                    borderRadius: 10,
+                    background: 'var(--warn-bg)',
+                    border: '1px solid rgba(251, 191, 36, 0.42)',
+                    fontSize: 12,
+                    color: 'var(--text)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    flexWrap: 'wrap'
+                  }}
+                >
+                  <span>
+                    ⚠ MOSS 参考编辑模式需要 <strong>moss_image_edit_lora（强度 1.0）</strong> 才能锁定参考图人物特征。
+                  </span>
+                  {mossEditFileInLocal && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => {
+                        setLoras((prev) => {
+                          const idx = prev.findIndex((x) => isMossEditLora(x.file))
+                          if (idx >= 0) {
+                            return prev.map((x, i) => (i === idx ? { ...x, enabled: true, strength: 1.0 } : x))
+                          }
+                          return [{ file: mossEditFileInLocal, strength: 1.0, enabled: true }, ...prev]
+                        })
+                        onToast('已启用 MOSS 参考编辑适配器（强度 1.0）！')
+                      }}
+                    >
+                      一键启用编辑适配器 (1.0)
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {engine === 'moss' && mode === 'moss-ref-edit' && (mossNonEditLoras.length > 2 || mossNonEditSum > 1.5) && (
+                <div
+                  style={{
+                    marginBottom: 10,
+                    padding: '9px 12px',
+                    borderRadius: 10,
+                    background: 'var(--warn-bg)',
+                    border: '1px solid rgba(251, 191, 36, 0.42)',
+                    fontSize: 12,
+                    color: 'var(--text)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    flexWrap: 'wrap'
+                  }}
+                >
+                  <span>
+                    ⚠ 当前额外叠加了 {mossNonEditLoras.length} 个画风 LoRA（总强度 {mossNonEditSum.toFixed(1)}），过高会冲淡参考图人物一致性，建议保留 1–2 个且总强度 ≤ 1.2。
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      setLoras((prev) =>
+                        prev.map((item) =>
+                          isMossEditLora(item.file) ? item : { ...item, strength: Math.min(item.strength, 0.5) }
+                        )
+                      )
+                      onToast('已将画风 LoRA 强度下调至 ≤ 0.5，优先保住参考图人物特征。')
+                    }}
+                  >
+                    一键降权至 ≤ 0.5
+                  </button>
+                </div>
+              )}
               {loras.length === 0 && (
                 <div
                   style={{
@@ -1182,7 +1356,8 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                 )
               })}
             </div>
-          )}
+            )
+          })()}
 
           <div className="actions-bar">
             <button type="button" className="btn btn-primary" disabled={submitting} onClick={() => handleSubmit(false)}>
@@ -1342,6 +1517,20 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
           onToast('已将触发词追加到提示词框！')
         }}
         onClose={() => setLoraPickerOpen(false)}
+      />
+
+      {/* 参考图框选裁剪弹窗 */}
+      <RefCropModal
+        imageUrl={cropRefIdx !== null && refInputs[cropRefIdx] ? refInputs[cropRefIdx].url : null}
+        onClose={() => setCropRefIdx(null)}
+        onApply={async (croppedFile) => {
+          const targetIdx = cropRefIdx
+          if (targetIdx === null) return
+          await handleFileUpload(croppedFile, (uploaded) => {
+            setRefInputs((prev) => prev.map((item, idx) => (idx === targetIdx ? uploaded : item)))
+          })
+          onToast('已应用裁剪后的参考图！')
+        }}
       />
     </div>
   )

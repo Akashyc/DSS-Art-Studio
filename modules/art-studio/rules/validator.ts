@@ -112,6 +112,8 @@ export interface GenerationRequest {
   seed?: number
   /** 单次连续生成张数（1–8，默认 1） */
   batchCount?: number
+  /** MOSS 参考图最大边长（512 / 768 / 1024，默认 1024） */
+  referenceMaxEdge?: number
   frames?: number
   fps?: number
   denoise?: number

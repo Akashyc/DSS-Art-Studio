@@ -108,7 +108,10 @@ export const mossAdapter: EngineAdapter = {
         args.push('--mask', mask)
       }
     }
-    if (request.mode === 'moss-ref-edit' && request.refPaths) {
+    if (request.mode === 'moss-ref-edit' && request.refPaths && request.refPaths.length > 0) {
+      const rawMaxEdge = request.referenceMaxEdge ?? 1024
+      const clampedEdge = Math.max(256, Math.min(1536, Math.floor(rawMaxEdge / 16) * 16))
+      args.push('--reference-max-edge', String(clampedEdge), '--skip-layers', '22')
       for (const ref of request.refPaths) {
         args.push('--reference', assertDataFile(ref, '参考图片'))
       }

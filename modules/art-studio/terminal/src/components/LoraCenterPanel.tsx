@@ -117,7 +117,7 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
     setOnlineResults([])
     setSelectedFiles([])
     setOnlineBaseModel(engine === 'krea2' ? 'Krea 2 Turbo' : engine === 'moss' ? 'MOSS Image' : 'MiniMax H3')
-  }, [engine, inventory])
+  }, [engine])
 
   const favSet = useMemo(() => new Set(favorites), [favorites])
   const favKey = (eng: EngineId, filename: string) => `${eng}:${filename}`
@@ -580,6 +580,12 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                   const job = downloadMap.get(item.id)
                   const pct = job && job.totalBytes > 0 ? Math.min(100, (job.downloadedBytes / job.totalBytes) * 100) : 0
                   const triggerText = item.triggerWords?.join(', ') || ''
+                  const matchedLocal = localList.find((l) => l.filename.toLowerCase().endsWith(item.filename.toLowerCase()))
+                  const isInstalled = item.installed || job?.status === 'completed' || Boolean(matchedLocal)
+                  const installedRelPath =
+                    item.installedRelPath ||
+                    matchedLocal?.filename ||
+                    `${item.targetSubdir ? `${item.targetSubdir}/` : ''}${item.filename}`
                   return (
                     <div key={item.id} className="poster-card">
                       {item.previewUrl ? (
@@ -598,7 +604,7 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
 
                       <div className="poster-top-left">
                         <span className="poster-chip">LoRA · {item.category}</span>
-                        {item.installed && <span className="poster-chip ok">已下载</span>}
+                        {isInstalled && <span className="poster-chip ok">已下载</span>}
                       </div>
 
                       <div className="poster-overlay">
@@ -629,7 +635,7 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                           </div>
                         )}
                         <div className="poster-actions">
-                          {!item.installed && job?.status !== 'downloading' && (
+                          {!isInstalled && job?.status !== 'downloading' && (
                             <button type="button" className="poster-btn primary" onClick={() => startOnlineDownload(item)}>
                               一键下载
                             </button>
@@ -639,14 +645,14 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                               取消
                             </button>
                           )}
-                          {item.installed && item.installedRelPath && (
+                          {isInstalled && installedRelPath && (
                             <button
                               type="button"
                               className="poster-btn primary"
                               onClick={() =>
                                 onUseInStudio({
                                   engine: item.engine,
-                                  file: item.installedRelPath!,
+                                  file: installedRelPath,
                                   strength: item.recommendedStrength,
                                   triggerWords: item.triggerWords
                                 })

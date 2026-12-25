@@ -47,7 +47,7 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
   const [onlineBaseModel, setOnlineBaseModel] = useState<string>('Krea 2 Turbo')
   const [onlineQuery, setOnlineQuery] = useState('')
   const [onlineResults, setOnlineResults] = useState<OnlineLoraItem[]>([])
-  const [onlinePage, setOnlinePage] = useState(1)
+  const [onlineCursor, setOnlineCursor] = useState<string | undefined>(undefined)
   const [hasMoreOnline, setHasMoreOnline] = useState(false)
   const [searchingOnline, setSearchingOnline] = useState(false)
   const [triggerModal, setTriggerModal] = useState<{ title: string; text: string } | null>(null)
@@ -150,18 +150,19 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
 
   const downloadMap = new Map(loraDownloads.map((d) => [d.id, d]))
 
-  const handleOnlineSearch = async (nextPage = 1, append = false) => {
+  const handleOnlineSearch = async (append = false) => {
     setSearchingOnline(true)
     try {
-      const res = await api.searchOnlineLoras(engine, onlineQuery, onlineSource, onlineSort, nextPage, onlinePeriod, onlineBaseModel)
+      const cursor = append ? onlineCursor : undefined
+      const res = await api.searchOnlineLoras(engine, onlineQuery, onlineSource, onlineSort, cursor, onlinePeriod, onlineBaseModel)
       const list = res.items || []
       setOnlineResults((prev) => {
         if (!append) return list
         const seen = new Set(prev.map((x) => x.id))
         return [...prev, ...list.filter((x) => !seen.has(x.id))]
       })
-      setOnlinePage(nextPage)
-      setHasMoreOnline(Boolean(res.hasMore))
+      setOnlineCursor(res.nextCursor)
+      setHasMoreOnline(Boolean(res.hasMore && res.nextCursor))
       if (!append && list.length === 0) {
         onToast('未找到匹配的线上 .safetensors LoRA，可清空关键词浏览全量热门或切换时间范围试试。')
       }
@@ -175,7 +176,7 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
   // Auto-load hot online LoRAs by exact baseModel when entering Online tab or switching engine/source/sort/period
   useEffect(() => {
     if (subTab === 'online') {
-      void handleOnlineSearch(1, false)
+      void handleOnlineSearch(false)
     }
   }, [subTab, engine, onlineSource, onlineSort, onlinePeriod, onlineBaseModel])
 
@@ -324,9 +325,9 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                 placeholder={`留空浏览全部 ${engine.toUpperCase()} 热门，或输入关键词筛选...`}
                 value={onlineQuery}
                 onChange={(e) => setOnlineQuery(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && void handleOnlineSearch(1, false)}
+                onKeyDown={(e) => e.key === 'Enter' && void handleOnlineSearch(false)}
               />
-              <button type="button" className="btn btn-primary" disabled={searchingOnline} onClick={() => void handleOnlineSearch(1, false)}>
+              <button type="button" className="btn btn-primary" disabled={searchingOnline} onClick={() => void handleOnlineSearch(false)}>
                 {searchingOnline ? '加载中...' : '搜索 / 刷新'}
               </button>
             </div>
@@ -669,9 +670,9 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                     type="button"
                     className="btn btn-primary"
                     disabled={searchingOnline}
-                    onClick={() => void handleOnlineSearch(onlinePage + 1, true)}
+                    onClick={() => void handleOnlineSearch(true)}
                   >
-                    {searchingOnline ? '加载下一页中...' : `加载更多（当前第 ${onlinePage} 页，已显示 ${onlineResults.length} 个）`}
+                    {searchingOnline ? '加载下一页中...' : `加载更多（当前已加载 ${onlineResults.length} 个）`}
                   </button>
                 </div>
               )}

@@ -246,17 +246,19 @@ export async function searchCivitaiLoras(
   engine: EngineId,
   keyword?: string,
   sort: 'Most Downloaded' | 'Highest Rated' | 'Newest' = 'Most Downloaded',
-  page = 1,
+  cursor?: string,
   period: 'AllTime' | 'Month' | 'Week' | 'Day' = 'Month',
   subBaseModel?: string
-): Promise<{ items: OnlineLoraItem[]; hasMore: boolean }> {
+): Promise<{ items: OnlineLoraItem[]; nextCursor?: string; hasMore: boolean }> {
   const baseModels = subBaseModel && subBaseModel !== 'all' ? [subBaseModel] : CIVITAI_BASE_MODELS[engine]
   const params = new URLSearchParams()
   params.set('types', 'LORA')
   params.set('sort', sort)
   params.set('period', period)
   params.set('limit', '60')
-  params.set('page', String(Math.max(1, page)))
+  if (cursor?.trim()) {
+    params.set('cursor', cursor.trim())
+  }
   for (const bm of baseModels) {
     params.append('baseModels', bm)
   }
@@ -265,7 +267,7 @@ export async function searchCivitaiLoras(
   }
   const apiUrl = `https://civitai.com/api/v1/models?${params.toString()}`
   const res = await fetchJsonWithProxy<{
-    metadata?: { nextPage?: string; currentPage?: number; totalPages?: number }
+    metadata?: { nextCursor?: string; nextPage?: string }
     items?: Array<{
       id: number
       name: string
@@ -318,8 +320,9 @@ export async function searchCivitaiLoras(
       source: 'civitai'
     })
   }
-    const hasMore = Boolean(res.metadata?.nextPage) || (res.items?.length ?? 0) >= 60
-  return { items: results, hasMore }
+  const nextCursor = res.metadata?.nextCursor
+  const hasMore = Boolean(nextCursor)
+  return { items: results, nextCursor, hasMore }
 }
 
 export async function searchOnlineLorasMulti(
@@ -327,27 +330,29 @@ export async function searchOnlineLorasMulti(
   keyword: string,
   source: 'all' | 'civitai' | 'huggingface' = 'all',
   sort: 'Most Downloaded' | 'Highest Rated' | 'Newest' = 'Most Downloaded',
-  page = 1,
+  cursor?: string,
   period: 'AllTime' | 'Month' | 'Week' | 'Day' = 'Month',
   subBaseModel?: string
-): Promise<{ items: OnlineLoraItem[]; hasMore: boolean }> {
-  if (source === 'civitai') return searchCivitaiLoras(engine, keyword, sort, page, period, subBaseModel)
+): Promise<{ items: OnlineLoraItem[]; nextCursor?: string; hasMore: boolean }> {
+  if (source === 'civitai') return searchCivitaiLoras(engine, keyword, sort, cursor, period, subBaseModel)
   if (source === 'huggingface') {
-    const items = page === 1 ? await searchHuggingFaceLoras(engine, keyword) : []
+    const items = !cursor ? await searchHuggingFaceLoras(engine, keyword) : []
     return { items, hasMore: false }
   }
   const [civ, hf] = await Promise.allSettled([
-    searchCivitaiLoras(engine, keyword, sort, page, period, subBaseModel),
-    page === 1 ? searchHuggingFaceLoras(engine, keyword) : Promise.resolve([])
+    searchCivitaiLoras(engine, keyword, sort, cursor, period, subBaseModel),
+    !cursor ? searchHuggingFaceLoras(engine, keyword) : Promise.resolve([])
   ])
   const out: OnlineLoraItem[] = []
   let hasMore = false
+  let nextCursor: string | undefined
   if (civ.status === 'fulfilled') {
     out.push(...civ.value.items)
     hasMore = civ.value.hasMore
+    nextCursor = civ.value.nextCursor
   }
   if (hf.status === 'fulfilled') out.push(...hf.value)
-  return { items: out, hasMore }
+  return { items: out, nextCursor, hasMore }
 }
 
 class LoraDownloadManager extends EventEmitter {

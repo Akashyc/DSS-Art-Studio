@@ -86,12 +86,12 @@ export const api = {
     q: string,
     source: 'all' | 'civitai' | 'huggingface' = 'all',
     sort: 'Most Downloaded' | 'Highest Rated' | 'Newest' = 'Most Downloaded',
-    page = 1,
+    cursor?: string,
     period: 'AllTime' | 'Month' | 'Week' | 'Day' = 'Month',
     baseModel = 'all'
   ) =>
-    requestJson<{ items: OnlineLoraItem[]; hasMore: boolean; page: number; downloads: LoraDownloadJob[] }>(
-      `/api/loras/search?engine=${engine}&q=${encodeURIComponent(q)}&source=${source}&sort=${encodeURIComponent(sort)}&period=${period}&baseModel=${encodeURIComponent(baseModel)}&page=${page}`
+    requestJson<{ items: OnlineLoraItem[]; nextCursor?: string; hasMore: boolean; downloads: LoraDownloadJob[] }>(
+      `/api/loras/search?engine=${engine}&q=${encodeURIComponent(q)}&source=${source}&sort=${encodeURIComponent(sort)}&period=${period}&baseModel=${encodeURIComponent(baseModel)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
     ),
   deleteLocalLora: (engine: EngineId, filename: string) =>
     requestJson<{ ok: boolean; removed: string[] }>('/api/loras/delete', {

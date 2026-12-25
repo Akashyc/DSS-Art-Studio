@@ -96,6 +96,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ engine, filename })
     }),
+  batchDeleteLoras: (engine: EngineId, filenames: string[]) =>
+    requestJson<{ ok: boolean; deletedCount: number }>('/api/loras/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ engine, filenames })
+    }),
+  batchMoveLoras: (engine: EngineId, filenames: string[], targetCategory: string) =>
+    requestJson<{ ok: boolean; movedCount: number }>('/api/loras/batch-move', {
+      method: 'POST',
+      body: JSON.stringify({ engine, filenames, targetCategory })
+    }),
   downloadOnlineLora: (payload: {
     id: string
     engine: EngineId

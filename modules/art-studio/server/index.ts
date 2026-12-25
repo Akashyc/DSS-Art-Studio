@@ -409,6 +409,63 @@ const server = http.createServer(async (req, res) => {
       broadcast('inventory', getFullAssetInventory())
       return sendJson(res, 200, { ok: true, removed })
     }
+    if (req.method === 'POST' && pathname === '/api/loras/batch-delete') {
+      const body = await readJsonBody<{ engine: EngineId; filenames: string[] }>(req)
+      if (!['krea2', 'moss', 'tela'].includes(body.engine) || !Array.isArray(body.filenames)) {
+        return sendJson(res, 400, { error: '参数无效' })
+      }
+      const loraRoot = path.join(MODEL_DIRS[body.engine], 'loras')
+      let count = 0
+      for (const raw of body.filenames) {
+        const rel = String(raw || '').replace(/\\/g, '/').trim()
+        if (!rel || rel.startsWith('/') || rel.includes('..') || /^[a-zA-Z]:/.test(rel)) continue
+        const target = assertInsideRoot(path.join(loraRoot, ...rel.split('/')), loraRoot, 'LoRA 文件')
+        if (!fs.existsSync(target)) continue
+        fs.rmSync(target, { force: true })
+        const ext = path.extname(target)
+        const baseNoExt = ext ? target.slice(0, -ext.length) : target
+        for (const scExt of ['.txt', '.metadata.json', '.webp', '.png', '.jpg', '.jpeg']) {
+          const sc = baseNoExt + scExt
+          if (fs.existsSync(sc)) fs.rmSync(sc, { force: true })
+        }
+        count++
+      }
+      broadcast('inventory', getFullAssetInventory())
+      return sendJson(res, 200, { ok: true, deletedCount: count })
+    }
+    if (req.method === 'POST' && pathname === '/api/loras/batch-move') {
+      const body = await readJsonBody<{ engine: EngineId; filenames: string[]; targetCategory: string }>(req)
+      if (!['krea2', 'moss', 'tela'].includes(body.engine) || !Array.isArray(body.filenames)) {
+        return sendJson(res, 400, { error: '参数无效' })
+      }
+      const safeCat = (body.targetCategory || '').replace(/\.\./g, '').replace(/[<>:"|?*\\]/g, '').replace(/^\/+|\/+$/g, '').trim()
+      const loraRoot = path.join(MODEL_DIRS[body.engine], 'loras')
+      const destDir = safeCat ? path.join(loraRoot, ...safeCat.split('/')) : loraRoot
+      assertInsideRoot(destDir, loraRoot, '目标分类目录')
+      fs.mkdirSync(destDir, { recursive: true })
+      let count = 0
+      for (const raw of body.filenames) {
+        const rel = String(raw || '').replace(/\\/g, '/').trim()
+        if (!rel || rel.startsWith('/') || rel.includes('..') || /^[a-zA-Z]:/.test(rel)) continue
+        const srcFile = assertInsideRoot(path.join(loraRoot, ...rel.split('/')), loraRoot, 'LoRA 文件')
+        if (!fs.existsSync(srcFile)) continue
+        const name = path.basename(srcFile)
+        const dstFile = path.join(destDir, name)
+        if (path.resolve(srcFile) === path.resolve(dstFile)) continue
+        fs.renameSync(srcFile, dstFile)
+        const ext = path.extname(srcFile)
+        const srcBase = ext ? srcFile.slice(0, -ext.length) : srcFile
+        const dstBase = ext ? dstFile.slice(0, -ext.length) : dstFile
+        for (const scExt of ['.txt', '.metadata.json', '.webp', '.png', '.jpg', '.jpeg']) {
+          if (fs.existsSync(srcBase + scExt)) {
+            fs.renameSync(srcBase + scExt, dstBase + scExt)
+          }
+        }
+        count++
+      }
+      broadcast('inventory', getFullAssetInventory())
+      return sendJson(res, 200, { ok: true, movedCount: count })
+    }
 
     // Stream upload local LoRA (and optional sidecars .txt/.json/.png/.webp/.jpg) with auto engine detection
     if (req.method === 'POST' && pathname === '/api/loras/upload') {

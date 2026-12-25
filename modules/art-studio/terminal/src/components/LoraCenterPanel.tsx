@@ -41,7 +41,6 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<string>('全部')
   const [search, setSearch] = useState('')
 
-  const [curated, setCurated] = useState<OnlineLoraItem[]>([])
   const [onlineSource, setOnlineSource] = useState<'all' | 'civitai' | 'huggingface'>('civitai')
   const [onlineSort, setOnlineSort] = useState<'Most Downloaded' | 'Highest Rated' | 'Newest'>('Most Downloaded')
   const [onlineQuery, setOnlineQuery] = useState('')
@@ -56,6 +55,10 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
   const [dragOver, setDragOver] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [importResults, setImportResults] = useState<Array<{ name: string; status: string; detail: string }>>([])
+  const [batchMode, setBatchMode] = useState(false)
+  const [selectedFiles, setSelectedFiles] = useState<string[]>([])
+  const [moveTargetCat, setMoveTargetCat] = useState('画风')
+  const [batchBusy, setBatchBusy] = useState(false)
 
   const handleImportFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList)
@@ -103,12 +106,9 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
   }
 
   useEffect(() => {
-    void api
-      .getCuratedLoras(engine)
-      .then((res) => setCurated(res.items || []))
-      .catch(() => {})
     setCategoryFilter('全部')
     setOnlineResults([])
+    setSelectedFiles([])
   }, [engine, inventory])
 
   const favSet = useMemo(() => new Set(favorites), [favorites])
@@ -209,9 +209,21 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                 本地 LoRA 库 ({localList.length})
               </button>
               <button type="button" className={`seg-btn ${subTab === 'online' ? 'active' : ''}`} onClick={() => setSubTab('online')}>
-                线上精选 & 搜索下载
+                线上探索与下载
               </button>
             </div>
+            {subTab === 'local' && (
+              <button
+                type="button"
+                className={`btn btn-sm ${batchMode ? 'btn-primary' : ''}`}
+                onClick={() => {
+                  setBatchMode((v) => !v)
+                  setSelectedFiles([])
+                }}
+              >
+                {batchMode ? '退出批量管理' : '批量管理'}
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-sm btn-primary"
@@ -297,6 +309,94 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
             ))}
           </div>
         )}
+
+        {subTab === 'local' && batchMode && (
+          <div
+            className="section-block"
+            style={{ marginTop: 12, marginBottom: 0, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}
+          >
+            <span className="badge badge-info">已选 {selectedFiles.length} / {filteredLocal.length}</span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setSelectedFiles(filteredLocal.map((x) => x.filename))}
+            >
+              全选当前列表
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => setSelectedFiles([])}>
+              清空勾选
+            </button>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <input
+                className="input"
+                style={{ width: 160, padding: '6px 10px' }}
+                value={moveTargetCat}
+                onChange={(e) => setMoveTargetCat(e.target.value)}
+                placeholder="目标分类，如 画风"
+              />
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={batchBusy || selectedFiles.length === 0}
+                onClick={async () => {
+                  setBatchBusy(true)
+                  try {
+                    const res = await api.batchMoveLoras(engine, selectedFiles, moveTargetCat)
+                    setSelectedFiles([])
+                    await onRefresh()
+                    onToast(`已将 ${res.movedCount} 个 LoRA 移动到「${moveTargetCat || '根目录'}」！`)
+                  } catch (e) {
+                    onToast(e instanceof Error ? e.message : String(e))
+                  } finally {
+                    setBatchBusy(false)
+                  }
+                }}
+              >
+                批量移动分类
+              </button>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={batchBusy || selectedFiles.length === 0}
+              onClick={async () => {
+                setBatchBusy(true)
+                try {
+                  for (const fn of selectedFiles) {
+                    const k = favKey(engine, fn)
+                    if (!favSet.has(k)) await onToggleFavorite(k)
+                  }
+                  onToast(`已批量收藏 ${selectedFiles.length} 个 LoRA！`)
+                } finally {
+                  setBatchBusy(false)
+                }
+              }}
+            >
+              批量收藏
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              disabled={batchBusy || selectedFiles.length === 0}
+              onClick={async () => {
+                if (!window.confirm(`确认永久删除已选的 ${selectedFiles.length} 个本地 LoRA 及其配套触发词/预览图？`)) return
+                setBatchBusy(true)
+                try {
+                  const res = await api.batchDeleteLoras(engine, selectedFiles)
+                  setSelectedFiles([])
+                  await onRefresh()
+                  onToast(`已批量删除 ${res.deletedCount} 个 LoRA！`)
+                } catch (e) {
+                  onToast(e instanceof Error ? e.message : String(e))
+                } finally {
+                  setBatchBusy(false)
+                }
+              }}
+            >
+              批量删除 ({selectedFiles.length})
+            </button>
+          </div>
+        )}
       </div>
 
       {subTab === 'local' && (
@@ -306,20 +406,32 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
             const triggerText = item.triggerWords?.join(', ') || ''
             const key = favKey(engine, item.filename)
             const isFav = favSet.has(key)
+            const isPicked = selectedFiles.includes(item.filename)
+            const togglePick = () =>
+              setSelectedFiles((prev) =>
+                prev.includes(item.filename) ? prev.filter((x) => x !== item.filename) : [...prev, item.filename]
+              )
             return (
-              <div key={item.filename} className="gallery-card">
+              <div
+                key={item.filename}
+                className="gallery-card"
+                style={batchMode && isPicked ? { borderColor: 'var(--accent)', boxShadow: '0 0 0 1.5px var(--accent)' } : undefined}
+                onClick={batchMode ? togglePick : undefined}
+              >
                 <div className="gallery-media" style={{ aspectRatio: '16 / 9' }}>
                   {item.previewUrl ? (
                     <img
                       src={item.previewUrl}
                       alt={titleText}
-                      onClick={() =>
+                      onClick={(e) => {
+                        if (batchMode) return
+                        e.stopPropagation()
                         onPreviewImage({
                           url: item.previewUrl!,
                           title: titleText,
                           prompt: triggerText ? `触发词：${triggerText}` : item.description
                         })
-                      }
+                      }}
                     />
                   ) : (
                     <div className="lora-cover-placeholder">
@@ -327,11 +439,27 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                       <div className="lora-cover-title">{titleText.replace(/^\[[^\]]+\]\s*/, '')}</div>
                     </div>
                   )}
+                  {batchMode && (
+                    <button
+                      type="button"
+                      className={`fav-star-btn ${isPicked ? 'active' : ''}`}
+                      style={{ left: 8, right: 'auto' }}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        togglePick()
+                      }}
+                    >
+                      {isPicked ? '✓' : ''}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={`fav-star-btn ${isFav ? 'active' : ''}`}
                     title={isFav ? '取消收藏' : '收藏并置顶'}
-                    onClick={() => void onToggleFavorite(key)}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      void onToggleFavorite(key)
+                    }}
                   >
                     {isFav ? '★' : '☆'}
                   </button>
@@ -510,86 +638,14 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
             </div>
           )}
 
-          <div className="card">
-            <div className="card-header">
-              <div>
-                <h3 className="card-title">{engine.toUpperCase()} · 精选画风与功能 LoRA 推荐清单</h3>
-                <p className="card-sub">已核实官方直链，支持一键下载（自动保存触发词）或跳转官方页</p>
-              </div>
+          {onlineResults.length === 0 && !searchingOnline && (
+            <div className="card" style={{ textAlign: 'center', padding: 42 }}>
+              <div className="card-title">暂未加载到线上 LoRA</div>
+              <p className="card-sub" style={{ marginTop: 8 }}>
+                点击上方「搜索 / 刷新」加载当前底模热门榜单，或检查「引擎与模型」里的下载代理设置。
+              </p>
             </div>
-            {curated.length === 0 ? (
-              <p className="card-sub">当前引擎暂无内置推荐项，可直接使用上方搜索框检索 Civitai 或 Hugging Face 线上 LoRA。</p>
-            ) : (
-              <div className="asset-grid">
-                {curated.map((item) => {
-                  const job = downloadMap.get(item.id)
-                  const pct = job && job.totalBytes > 0 ? Math.min(100, (job.downloadedBytes / job.totalBytes) * 100) : 0
-                  return (
-                    <div key={item.id} className="task-item">
-                      <div className="task-head">
-                        <div className="task-title-wrap">
-                          <div className="task-title">{item.name}</div>
-                          <div className="task-prompt">{item.repo}</div>
-                        </div>
-                        <span className={`badge ${item.installed ? 'badge-ok' : 'badge-info'}`}>
-                          {item.installed ? '已安装' : item.category}
-                        </span>
-                      </div>
-                      <div className="lora-card-desc">{item.description}</div>
-                      {item.triggerWords && item.triggerWords.length > 0 && (
-                        <div style={{ fontSize: 11.5, color: 'var(--accent)' }}>
-                          推荐触发词：{item.triggerWords.join(', ')}
-                        </div>
-                      )}
-                      {job && job.status === 'downloading' && (
-                        <div>
-                          <div className="task-progress-row">
-                            <span>{formatMB(job.downloadedBytes)} / {formatMB(job.totalBytes)}</span>
-                            <span>{formatMB(job.speedBytesPerSec)}/s</span>
-                          </div>
-                          <div className="progress-track" style={{ marginTop: 4 }}>
-                            <div className="progress-fill" style={{ width: `${pct}%` }} />
-                          </div>
-                        </div>
-                      )}
-                      {job?.error && <div style={{ fontSize: 12, color: 'var(--err)' }}>{job.error}</div>}
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        {!item.installed && job?.status !== 'downloading' && (
-                          <button type="button" className="btn btn-sm btn-primary" onClick={() => startOnlineDownload(item)}>
-                            一键下载
-                          </button>
-                        )}
-                        {job?.status === 'downloading' && (
-                          <button type="button" className="btn btn-sm btn-danger" onClick={() => api.cancelOnlineLora(item.id)}>
-                            取消
-                          </button>
-                        )}
-                        {item.installed && item.installedRelPath && (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-primary"
-                            onClick={() =>
-                              onUseInStudio({
-                                engine: item.engine,
-                                file: item.installedRelPath!,
-                                strength: item.recommendedStrength,
-                                triggerWords: item.triggerWords
-                              })
-                            }
-                          >
-                            去创作台使用
-                          </button>
-                        )}
-                        <a className="btn btn-sm" href={item.guideUrl} target="_blank" rel="noreferrer">
-                          官方页 ↗
-                        </a>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </div>
+          )}
         </div>
       )}
       {importOpen && (

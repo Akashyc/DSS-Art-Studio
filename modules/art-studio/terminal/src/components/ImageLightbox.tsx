@@ -9,9 +9,13 @@ export interface LightboxImage {
 
 export const ImageLightbox: React.FC<{ image: LightboxImage | null; onClose: () => void }> = ({ image, onClose }) => {
   const [scale, setScale] = useState(1)
+  const [showPrompt, setShowPrompt] = useState(false)
+  const [copied, setCopied] = useState(false)
 
   useEffect(() => {
     setScale(1)
+    setShowPrompt(false)
+    setCopied(false)
     if (!image) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
@@ -40,6 +44,15 @@ export const ImageLightbox: React.FC<{ image: LightboxImage | null; onClose: () 
           <button type="button" className="btn btn-sm" onClick={() => setScale(1)}>
             适应
           </button>
+          {image.prompt && (
+            <button
+              type="button"
+              className={`btn btn-sm ${showPrompt ? 'btn-primary' : ''}`}
+              onClick={() => setShowPrompt((v) => !v)}
+            >
+              {showPrompt ? '隐藏提示词' : '查看提示词'}
+            </button>
+          )}
           <a className="btn btn-sm btn-primary" href={image.url} download={image.downloadName || 'artwork.png'}>
             下载原图
           </a>
@@ -49,27 +62,44 @@ export const ImageLightbox: React.FC<{ image: LightboxImage | null; onClose: () 
         </div>
       </div>
 
-      <div
-        className="lightbox-stage"
-        onClick={(e) => e.stopPropagation()}
-        onWheel={(e) => {
-          e.preventDefault()
-          const delta = e.deltaY < 0 ? 0.15 : -0.15
-          setScale((s) => Math.min(4, Math.max(0.25, Number((s + delta).toFixed(2)))))
-        }}
-      >
-        <img
-          src={image.url}
-          alt={image.title || 'preview'}
-          style={{ transform: `scale(${scale})`, transition: 'transform 0.14s ease-out' }}
-        />
-      </div>
-
-      {image.prompt && (
-        <div className="lightbox-caption" onClick={(e) => e.stopPropagation()}>
-          {image.prompt}
+      <div className="lightbox-body" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="lightbox-stage"
+          onClick={onClose}
+          onWheel={(e) => {
+            e.preventDefault()
+            const delta = e.deltaY < 0 ? 0.15 : -0.15
+            setScale((s) => Math.min(4, Math.max(0.25, Number((s + delta).toFixed(2)))))
+          }}
+        >
+          <img
+            src={image.url}
+            alt={image.title || 'preview'}
+            onClick={(e) => e.stopPropagation()}
+            style={{ transform: `scale(${scale})`, transition: 'transform 0.14s ease-out' }}
+          />
         </div>
-      )}
+
+        {showPrompt && image.prompt && (
+          <aside className="lightbox-sidebar">
+            <div className="lightbox-sidebar-head">
+              <span>创作提示词</span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(image.prompt || '')
+                  setCopied(true)
+                  window.setTimeout(() => setCopied(false), 1800)
+                }}
+              >
+                {copied ? '已复制 ✓' : '复制'}
+              </button>
+            </div>
+            <div className="lightbox-sidebar-text">{image.prompt}</div>
+          </aside>
+        )}
+      </div>
     </div>
   )
 }

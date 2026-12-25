@@ -194,11 +194,11 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     id: 'krea2-qwen3vl-fp8',
     engine: 'krea2',
     kind: 'text_encoder',
-    name: 'Qwen3-VL 4B FP8 编码器（备选/本地已备）',
+    name: 'Qwen3-VL 4B FP8 编码器（含视觉权重 · 参考图可用）',
     version: 'fp8-scaled',
     license: 'Apache-2.0',
     licenseUrl: 'https://huggingface.co/Comfy-Org/Krea-2',
-    description: '更高精度的 FP8 文本编码器，可在自由搭配模式下选用。',
+    description: '内置完整视觉权重的 FP8 文本编码器，Krea2 参考图模式可直接读取图片，无需额外 mmproj。',
     vramHint: '5.24 GB',
     recommended: false,
     files: [
@@ -208,6 +208,27 @@ export const ASSET_CATALOG: CatalogEntry[] = [
         targetDir: krea2ModelDir('text_encoders'),
         url: 'https://huggingface.co/Comfy-Org/Krea-2/resolve/main/text_encoders/qwen3vl_4b_fp8_scaled.safetensors',
         guideUrl: 'https://huggingface.co/Comfy-Org/Krea-2/tree/main/text_encoders'
+      }
+    ]
+  },
+  {
+    id: 'krea2-qwen3vl-mmproj',
+    engine: 'krea2',
+    kind: 'mmproj',
+    name: 'Qwen3-VL 4B 视觉投影 (mmproj Q8_0)',
+    version: 'Q8_0',
+    license: 'Apache-2.0',
+    licenseUrl: 'https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF',
+    description: '搭配 Qwen3-VL 4B GGUF 使用参考图模式时所需的可选视觉投影文件（若已装 FP8 编码器则会自动使用 FP8 无需此文件）。',
+    vramHint: '约 450 MB',
+    recommended: false,
+    files: [
+      {
+        id: 'qwen3vl-4b-mmproj-q8',
+        filename: 'mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf',
+        targetDir: krea2ModelDir('mmproj'),
+        url: 'https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf',
+        guideUrl: 'https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/tree/main'
       }
     ]
   },

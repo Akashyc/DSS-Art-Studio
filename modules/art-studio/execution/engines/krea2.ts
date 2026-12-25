@@ -57,12 +57,36 @@ export const krea2Adapter: EngineAdapter = {
     fs.mkdirSync(outputDir, { recursive: true })
 
     const diffusionFile = request.diffusionFile || 'krea2_turbo_int8_convrot.safetensors'
-    const textEncoderFile = request.textEncoderFile || 'Qwen3VL-4B-Instruct-Q4_K_M.gguf'
+    let textEncoderFile = request.textEncoderFile || 'Qwen3VL-4B-Instruct-Q4_K_M.gguf'
     const vaeFile = request.vaeFile || 'wan_2.1_vae.safetensors'
 
     const diffusionPath = assertModelFile('krea2', 'diffusion_models', diffusionFile)
-    const llmPath = assertModelFile('krea2', 'text_encoders', textEncoderFile)
     const vaePath = assertModelFile('krea2', 'vae', vaeFile)
+
+    const hasRefs = Boolean(request.refPaths && request.refPaths.length > 0)
+    let resolvedMmprojPath: string | null = null
+    if (request.mmprojFile) {
+      resolvedMmprojPath = assertModelFile('krea2', 'mmproj', request.mmprojFile)
+    } else if (hasRefs && textEncoderFile.toLowerCase().endsWith('.gguf')) {
+      const mmprojDir = path.join(MODEL_DIRS.krea2, 'mmproj')
+      if (fs.existsSync(mmprojDir)) {
+        const found = fs.readdirSync(mmprojDir).find((f) => f.toLowerCase().endsWith('.gguf'))
+        if (found) resolvedMmprojPath = path.join(mmprojDir, found)
+      }
+      if (!resolvedMmprojPath) {
+        const fp8Candidate = path.join(MODEL_DIRS.krea2, 'text_encoders', 'qwen3vl_4b_fp8_scaled.safetensors')
+        if (fs.existsSync(fp8Candidate)) {
+          textEncoderFile = 'qwen3vl_4b_fp8_scaled.safetensors'
+          onLog('[Krea2] 检测到参考图且当前 GGUF 编码器未配 mmproj 视觉投影，已自动切换为内置视觉权重的 qwen3vl_4b_fp8_scaled.safetensors。')
+        } else {
+          throw new Error(
+            'Krea2 参考图模式需要视觉编码权重：请在「引擎与模型」下载 Qwen3-VL 4B mmproj 视觉投影，或下载/切换为 qwen3vl_4b_fp8_scaled.safetensors。'
+          )
+        }
+      }
+    }
+
+    const llmPath = assertModelFile('krea2', 'text_encoders', textEncoderFile)
 
     const outputFile = path.join(outputDir, 'output.png')
     const width = request.width ?? profile.krea2.defaultWidth
@@ -99,9 +123,8 @@ export const krea2Adapter: EngineAdapter = {
     if (request.negativePrompt?.trim()) {
       args.push('-n', request.negativePrompt.trim())
     }
-    if (request.mmprojFile) {
-      const mmprojPath = assertModelFile('krea2', 'mmproj', request.mmprojFile)
-      args.push('--llm_vision', mmprojPath)
+    if (resolvedMmprojPath) {
+      args.push('--llm_vision', resolvedMmprojPath)
     }
     if (request.refPaths && request.refPaths.length > 0) {
       for (const ref of request.refPaths) {

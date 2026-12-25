@@ -5,6 +5,8 @@ import type {
   EngineDoctorResult,
   EngineId,
   HardwareProfile,
+  LoraDownloadJob,
+  OnlineLoraItem,
   ProxySettings,
   StudioTask,
   SystemResources
@@ -73,5 +75,23 @@ export const api = {
   clearFinishedTasks: () => requestJson<{ ok: boolean; removed: number }>('/api/tasks/clear', { method: 'POST' }),
   listGallery: () => requestJson<ArtworkVersion[]>('/api/gallery'),
   deleteGalleryItem: (id: string) =>
-    requestJson('/api/gallery/' + encodeURIComponent(id), { method: 'DELETE' })
+    requestJson('/api/gallery/' + encodeURIComponent(id), { method: 'DELETE' }),
+  getCuratedLoras: (engine?: EngineId) =>
+    requestJson<{ items: OnlineLoraItem[]; downloads: LoraDownloadJob[] }>(
+      '/api/loras/curated' + (engine ? `?engine=${engine}` : '')
+    ),
+  searchOnlineLoras: (engine: EngineId, q: string) =>
+    requestJson<{ items: OnlineLoraItem[]; downloads: LoraDownloadJob[] }>(
+      `/api/loras/search?engine=${engine}&q=${encodeURIComponent(q)}`
+    ),
+  downloadOnlineLora: (payload: {
+    id: string
+    engine: EngineId
+    url: string
+    filename: string
+    targetSubdir?: string
+    triggerWords?: string[]
+  }) => requestJson<LoraDownloadJob>('/api/loras/download', { method: 'POST', body: JSON.stringify(payload) }),
+  cancelOnlineLora: (id: string) =>
+    requestJson('/api/loras/cancel', { method: 'POST', body: JSON.stringify({ id }) })
 }

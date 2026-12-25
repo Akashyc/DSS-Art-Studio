@@ -6,11 +6,13 @@ import path from 'node:path'
 import {
   DATA_ROOT,
   INPUTS_ROOT,
+  MODEL_DIRS,
   OUTPUTS_ROOT,
   PROJECT_ROOT,
   SERVER_HOST,
   SERVER_PORT,
-  WEB_DIST_ROOT
+  WEB_DIST_ROOT,
+  type EngineId
 } from '../config.js'
 import { getFullAssetInventory } from '../execution/assets.js'
 import {
@@ -19,6 +21,11 @@ import {
   saveProxySettings,
   testDownloadConnection
 } from '../execution/downloader.js'
+import {
+  listCuratedOnlineLoras,
+  loraDownloader,
+  searchHuggingFaceLoras
+} from '../execution/lora-hub.js'
 import { taskQueue } from '../execution/queue.js'
 import { sampleSystemResources } from '../execution/resources.js'
 import {
@@ -122,6 +129,8 @@ function broadcast(event: string, payload: unknown) {
 
 downloadManager.on('update', (state) => broadcast('download', state))
 downloadManager.on('inventory-changed', () => broadcast('inventory', getFullAssetInventory()))
+loraDownloader.on('update', (job) => broadcast('lora-download', job))
+loraDownloader.on('inventory-changed', () => broadcast('inventory', getFullAssetInventory()))
 taskQueue.on('task', (task) => broadcast('task', task))
 taskQueue.on('tasks-sync', (tasks) => broadcast('tasks-sync', tasks))
 taskQueue.on('gallery-changed', (version) => broadcast('gallery', version))
@@ -319,7 +328,57 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok })
     }
 
-    // Safe static file serving for outputs & inputs
+    // LoRA Hub (Curated + Live Hugging Face Online Search & Download)
+    if (req.method === 'GET' && pathname === '/api/loras/curated') {
+      const eng = url.searchParams.get('engine') as EngineId | null
+      return sendJson(res, 200, {
+        items: listCuratedOnlineLoras(eng && ['krea2', 'moss', 'tela'].includes(eng) ? eng : undefined),
+        downloads: loraDownloader.list()
+      })
+    }
+    if (req.method === 'GET' && pathname === '/api/loras/search') {
+      const eng = (url.searchParams.get('engine') || 'krea2') as EngineId
+      const q = url.searchParams.get('q') || ''
+      const items = await searchHuggingFaceLoras(eng, q)
+      return sendJson(res, 200, { items, downloads: loraDownloader.list() })
+    }
+    if (req.method === 'POST' && pathname === '/api/loras/download') {
+      const body = await readJsonBody<{
+        id: string
+        engine: EngineId
+        url: string
+        filename: string
+        targetSubdir?: string
+        triggerWords?: string[]
+      }>(req)
+      const job = loraDownloader.startDownload(body)
+      return sendJson(res, 200, job)
+    }
+    if (req.method === 'POST' && pathname === '/api/loras/cancel') {
+      const body = await readJsonBody<{ id: string }>(req)
+      loraDownloader.cancel(body.id)
+      return sendJson(res, 200, { ok: true })
+    }
+
+    // Safe static file serving for outputs, inputs, and LoRA preview images
+    if (req.method === 'GET' && pathname.startsWith('/files/models/')) {
+      const rest = pathname.slice('/files/models/'.length)
+      const [eng, sub, ...fileParts] = rest.split('/')
+      if (!['krea2', 'moss', 'tela'].includes(eng) || sub !== 'loras' || fileParts.length === 0) {
+        res.writeHead(403)
+        res.end('Forbidden')
+        return
+      }
+      const ext = path.extname(fileParts[fileParts.length - 1]).toLowerCase()
+      if (!['.webp', '.png', '.jpg', '.jpeg'].includes(ext)) {
+        res.writeHead(403)
+        res.end('Forbidden')
+        return
+      }
+      const loraRoot = path.join(MODEL_DIRS[eng as EngineId], 'loras')
+      const full = assertInsideRoot(path.join(loraRoot, ...fileParts), loraRoot, 'LoRA 预览图')
+      return serveFile(res, full, req)
+    }
     if (req.method === 'GET' && pathname.startsWith('/files/outputs/')) {
       const rel = pathname.slice('/files/outputs/'.length)
       const outputRoot = getActiveOutputRoot()

@@ -9,6 +9,7 @@ import type {
 } from '../types'
 import { MaskCanvas } from './MaskCanvas'
 import type { LightboxImage } from './ImageLightbox'
+import type { UseLoraPayload } from './LoraCenterPanel'
 
 export interface ChainedInput {
   engine: EngineId
@@ -25,6 +26,8 @@ interface StudioPanelProps {
   tasks: StudioTask[]
   chainedInput: ChainedInput | null
   onConsumeChained: () => void
+  pendingLora: UseLoraPayload | null
+  onConsumeLora: () => void
   onToast: (msg: string) => void
   onGoAssets: () => void
   onPreviewImage: (img: LightboxImage) => void
@@ -66,6 +69,8 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   tasks,
   chainedInput,
   onConsumeChained,
+  pendingLora,
+  onConsumeLora,
   onToast,
   onGoAssets,
   onPreviewImage
@@ -215,6 +220,31 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     }
     onConsumeChained()
   }, [chainedInput])
+
+  // Receive LoRA picked from LoRA Center
+  useEffect(() => {
+    if (!pendingLora) return
+    setEngine(pendingLora.engine)
+    setLoras((prev) => {
+      if (prev.some((x) => x.file === pendingLora.file)) return prev
+      return [...prev, { file: pendingLora.file, strength: pendingLora.strength }]
+    })
+    if (pendingLora.triggerWords && pendingLora.triggerWords.length > 0) {
+      const tw = pendingLora.triggerWords[0]
+      setPrompt((p) => (p.includes(tw) ? p : `${tw}, ${p}`))
+    }
+    onConsumeLora()
+  }, [pendingLora])
+
+  const groupedLoras = useMemo(() => {
+    const groups = new Map<string, typeof localModels extends undefined ? never : NonNullable<typeof localModels>['loras']>()
+    for (const f of localModels?.loras || []) {
+      const cat = f.category || '未分类'
+      if (!groups.has(cat)) groups.set(cat, [])
+      groups.get(cat)!.push(f)
+    }
+    return Array.from(groups.entries())
+  }, [localModels?.loras])
 
   const activePreset = enginePresets.find((p) => p.id === selectedPresetId)
 
@@ -648,10 +678,14 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                         }
                       >
                         <option value="">-- 选择 LoRA --</option>
-                        {(localModels?.loras || []).map((f) => (
-                          <option key={f.filename} value={f.filename}>
-                            {f.displayName || f.filename}
-                          </option>
+                        {groupedLoras.map(([cat, files]) => (
+                          <optgroup key={cat} label={cat}>
+                            {files.map((f) => (
+                              <option key={f.filename} value={f.filename}>
+                                {f.displayName || f.filename}
+                              </option>
+                            ))}
+                          </optgroup>
                         ))}
                       </select>
                       <input
@@ -676,9 +710,14 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                         ×
                       </button>
                     </div>
-                    {matched?.description && (
-                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)', paddingLeft: 4 }}>
-                        {matched.description}（原文件：{matched.filename}）
+                    {(matched?.description || (matched?.triggerWords && matched.triggerWords.length > 0)) && (
+                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)', paddingLeft: 4, display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                        {matched?.description && <span>{matched.description}</span>}
+                        {matched?.triggerWords && matched.triggerWords.length > 0 && (
+                          <span style={{ color: 'var(--accent)' }}>
+                            触发词：{matched.triggerWords.slice(0, 3).join(', ')}
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>

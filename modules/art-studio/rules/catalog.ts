@@ -765,5 +765,160 @@ export const FRIENDLY_LORA_META: Record<string, FriendlyModelMeta> = {
     displayName: '[控制] OpenPose 人物姿势控制',
     category: '控制',
     description: '按 OpenPose 姿态图引导人物站姿与手势。'
+  },
+  // Krea2 画风（从 Downloads 整合）
+  'Krea2Rella_c1-st8000.safetensors': {
+    displayName: '[画风] Rella 唯美通透二次元画风',
+    category: '画风',
+    description: '极高光影通透感与精致日系插画笔触，推荐强度 0.6–0.9。'
+  },
+  'wlop_c1-st4000.safetensors': {
+    displayName: '[画风] WLOP 鬼刀厚涂光影画风',
+    category: '画风',
+    description: '强烈体积光、厚涂笔触与史诗氛围感，推荐强度 0.6–0.9。'
+  },
+  'light_c1-st2000.safetensors': {
+    displayName: '[画风] Light 氛围光影增强',
+    category: '画风',
+    description: '强化逆光、柔光与电影级光影层次，推荐强度 0.5–0.8。'
+  },
+  'KREA_MIDJ_1.safetensors': {
+    displayName: '[画风] Midjourney 电影美学画风',
+    category: '画风',
+    description: '浓郁电影构图、高级色彩与质感细节，推荐强度 0.6–0.9。'
+  },
+  'si_(wooupp)_000001000.safetensors': {
+    displayName: '[画风] wooupp 日系插画画风',
+    category: '画风',
+    description: '清透柔和的日系二次元插画风格，推荐强度 0.6–0.9。'
+  },
+  'z3zz4-k2-4_c1-st5000.safetensors': {
+    displayName: '[画风] z3zz4 二次元插画画风',
+    category: '画风',
+    description: '风格鲜明的二次元插画线条与色彩表现，推荐强度 0.6–0.9。'
+  },
+  'HermitST_AIGirls_SixCast_Krea2_v1.0.safetensors': {
+    displayName: '[角色·AI娘] AI 娘六人组角色合集',
+    category: '角色 · AI娘',
+    description: 'AI 娘角色专属 LoRA，建议搭配对应角色触发词使用。'
+  },
+  'deepseek_whale_girl_moss_image_base_epoch10.safetensors': {
+    displayName: '[角色·AI娘] DeepSeek 鲸娘（MOSS）',
+    category: '角色 · AI娘',
+    description: 'DeepSeek 鲸娘 MOSS 底模专属角色 LoRA。'
   }
 }
+
+export interface CuratedOnlineLora {
+  id: string
+  engine: EngineId
+  name: string
+  category: string
+  repo: string
+  filename: string
+  targetSubdir: string
+  url: string
+  guideUrl: string
+  triggerWords?: string[]
+  description: string
+  recommendedStrength: number
+}
+
+export const CURATED_ONLINE_LORAS: CuratedOnlineLora[] = [
+  {
+    id: 'online-krea2-cel-daytime',
+    engine: 'krea2',
+    name: 'Cel Shaded Daytime Anime（日系清爽赛璐璐）',
+    category: '画风',
+    repo: 'ilkerzgi/krea-2-cel-shaded-daytime-anime-lora',
+    filename: 'krea-2-cel-shaded-daytime-anime-lora.safetensors',
+    targetSubdir: '画风',
+    url: 'https://huggingface.co/ilkerzgi/krea-2-cel-shaded-daytime-anime-lora/resolve/main/krea-2-cel-shaded-daytime-anime-lora.safetensors',
+    guideUrl: 'https://huggingface.co/ilkerzgi/krea-2-cel-shaded-daytime-anime-lora',
+    triggerWords: ['cel shaded daytime anime style'],
+    description: '明快干净的日系白天赛璐璐动画画风，线条利落、色彩清透。',
+    recommendedStrength: 1.0
+  },
+  {
+    id: 'online-krea2-misty-cinematic',
+    engine: 'krea2',
+    name: 'Misty Anime Cinematic（雾气电影感动画）',
+    category: '画风',
+    repo: 'ilkerzgi/krea-2-misty-anime-cinematic-lora',
+    filename: 'krea-2-misty-anime-cinematic-lora.safetensors',
+    targetSubdir: '画风',
+    url: 'https://huggingface.co/ilkerzgi/krea-2-misty-anime-cinematic-lora/resolve/main/krea-2-misty-anime-cinematic-lora.safetensors',
+    guideUrl: 'https://huggingface.co/ilkerzgi/krea-2-misty-anime-cinematic-lora',
+    triggerWords: ['misty anime cinematic style'],
+    description: '带有朦胧薄雾与新海诚式氛围光感的唯美电影动画风。',
+    recommendedStrength: 1.0
+  },
+  {
+    id: 'online-krea2-neon-midnight',
+    engine: 'krea2',
+    name: 'Neon Midnight Anime（赛博霓虹午夜动画）',
+    category: '画风',
+    repo: 'ilkerzgi/krea-2-neon-midnight-anime-lora',
+    filename: 'krea-2-neon-midnight-anime-lora.safetensors',
+    targetSubdir: '画风',
+    url: 'https://huggingface.co/ilkerzgi/krea-2-neon-midnight-anime-lora/resolve/main/krea-2-neon-midnight-anime-lora.safetensors',
+    guideUrl: 'https://huggingface.co/ilkerzgi/krea-2-neon-midnight-anime-lora',
+    triggerWords: ['neon midnight anime style'],
+    description: '深邃夜色与霓虹辉光交织的赛博机能动画风，极配机能风角色。',
+    recommendedStrength: 1.0
+  },
+  {
+    id: 'online-krea2-muted-everyday',
+    engine: 'krea2',
+    name: 'Muted Anime Everyday（淡彩日常动画风）',
+    category: '画风',
+    repo: 'ilkerzgi/krea-2-muted-anime-everyday-lora',
+    filename: 'krea-2-muted-anime-everyday-lora.safetensors',
+    targetSubdir: '画风',
+    url: 'https://huggingface.co/ilkerzgi/krea-2-muted-anime-everyday-lora/resolve/main/krea-2-muted-anime-everyday-lora.safetensors',
+    guideUrl: 'https://huggingface.co/ilkerzgi/krea-2-muted-anime-everyday-lora',
+    triggerWords: ['muted anime everyday style'],
+    description: '低饱和温柔日常系日漫质感，适合治愈系生活场景。',
+    recommendedStrength: 1.0
+  },
+  {
+    id: 'online-krea2-hanfu',
+    engine: 'krea2',
+    name: 'DreamWeave Hanfu（国风汉服二次元）',
+    category: '画风',
+    repo: 'WarmBloodAban/Krea2-Anime-Style-Collection',
+    filename: 'Krea2_DreamWeaveHanfu.safetensors',
+    targetSubdir: '画风',
+    url: 'https://huggingface.co/WarmBloodAban/Krea2-Anime-Style-Collection/resolve/main/Krea2_DreamWeaveHanfu.safetensors',
+    guideUrl: 'https://huggingface.co/WarmBloodAban/Krea2-Anime-Style-Collection',
+    triggerWords: ['hanfu', 'chinese style'],
+    description: '华丽飘逸的国风汉服纹样与仙侠二次元插画风格。',
+    recommendedStrength: 0.85
+  },
+  {
+    id: 'online-moss-color-depth',
+    engine: 'moss',
+    name: 'MOSS 官方色彩与深度控制适配器',
+    category: '控制',
+    repo: 'Comfy-Org/MOSS-Image',
+    filename: 'moss_image_color_depth_control.safetensors',
+    targetSubdir: '控制',
+    url: 'https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/split_files/loras/moss_image_color_depth_control.safetensors',
+    guideUrl: 'https://huggingface.co/Comfy-Org/MOSS-Image/tree/main/split_files/loras',
+    description: 'MOSS-Image 官方色彩分布与深度图控制 LoRA。',
+    recommendedStrength: 1.0
+  },
+  {
+    id: 'online-moss-turbo',
+    engine: 'moss',
+    name: 'MOSS Image Turbo（15 步提速画质均衡）',
+    category: '加速',
+    repo: 'Coffmeteor/MOSS-Image-Turbo',
+    filename: 'MOSS_Image_Turbo_LoRA.safetensors',
+    targetSubdir: '加速',
+    url: 'https://huggingface.co/Coffmeteor/MOSS-Image-Turbo/resolve/main/MOSS%20Image%20Turbo%20LoRA.safetensors',
+    guideUrl: 'https://huggingface.co/Coffmeteor/MOSS-Image-Turbo',
+    description: '社区高好评 MOSS 加速 LoRA，约 12–15 步即可保持极高画质。',
+    recommendedStrength: 1.0
+  }
+]

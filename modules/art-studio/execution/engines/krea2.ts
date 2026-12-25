@@ -75,8 +75,10 @@ export const krea2Adapter: EngineAdapter = {
     if (request.loras && request.loras.length > 0) {
       for (const lora of request.loras) {
         assertModelFile('krea2', 'loras', lora.file)
-        const stem = path.basename(lora.file, path.extname(lora.file))
-        promptText += ` <lora:${stem}:${lora.strength}>`
+        const relNormalized = lora.file.replace(/\\/g, '/')
+        const ext = path.extname(relNormalized)
+        const relStem = ext ? relNormalized.slice(0, -ext.length) : relNormalized
+        promptText += ` <lora:${relStem}:${lora.strength}>`
       }
     }
 

@@ -56,10 +56,43 @@ export interface DiscoveredModelFile {
   displayName?: string
   category?: string
   description?: string
+  triggerWords?: string[]
+  previewUrl?: string
   fullPath: string
   sizeBytes: number
   modifiedAt: string
   inCatalog: boolean
+}
+
+export interface OnlineLoraItem {
+  id: string
+  engine: EngineId
+  name: string
+  category: string
+  repo: string
+  filename: string
+  targetSubdir: string
+  url: string
+  guideUrl: string
+  triggerWords?: string[]
+  description: string
+  recommendedStrength: number
+  installed: boolean
+  installedRelPath?: string
+  downloadsCount?: number
+  likes?: number
+  source: 'curated' | 'huggingface'
+}
+
+export interface LoraDownloadJob {
+  id: string
+  engine: EngineId
+  filename: string
+  status: 'downloading' | 'completed' | 'failed' | 'cancelled'
+  downloadedBytes: number
+  totalBytes: number
+  speedBytesPerSec: number
+  error?: string
 }
 
 export interface EngineLocalModels {

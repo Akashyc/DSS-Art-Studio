@@ -4,17 +4,19 @@ import { AgentMcpPanel } from './components/AgentMcpPanel'
 import { AssetLibrary } from './components/AssetLibrary'
 import { GalleryPanel } from './components/GalleryPanel'
 import { ImageLightbox, type LightboxImage } from './components/ImageLightbox'
+import { LoraCenterPanel, type UseLoraPayload } from './components/LoraCenterPanel'
 import { StudioPanel, type ChainedInput } from './components/StudioPanel'
 import type {
   ArtworkVersion,
   AssetInventoryResponse,
   DownloadState,
   HardwareProfile,
+  LoraDownloadJob,
   StudioTask,
   SystemResources
 } from './types'
 
-type TabId = 'studio' | 'assets' | 'gallery' | 'mcp'
+type TabId = 'studio' | 'loras' | 'assets' | 'gallery' | 'mcp'
 type ThemeMode = 'dark' | 'light'
 
 class PanelErrorBoundary extends React.Component<
@@ -61,6 +63,8 @@ export const App: React.FC = () => {
   const [tasks, setTasks] = useState<StudioTask[]>([])
   const [gallery, setGallery] = useState<ArtworkVersion[]>([])
   const [chainedInput, setChainedInput] = useState<ChainedInput | null>(null)
+  const [pendingLora, setPendingLora] = useState<UseLoraPayload | null>(null)
+  const [loraDownloads, setLoraDownloads] = useState<LoraDownloadJob[]>([])
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null)
   const [toast, setToast] = useState<string>('')
 
@@ -105,6 +109,10 @@ export const App: React.FC = () => {
     es.addEventListener('inventory', (e) => {
       const inv = JSON.parse((e as MessageEvent).data)
       setInventory((prev) => (prev ? { ...prev, ...inv } : inv))
+    })
+    es.addEventListener('lora-download', (e) => {
+      const job = JSON.parse((e as MessageEvent).data) as LoraDownloadJob
+      setLoraDownloads((prev) => [...prev.filter((j) => j.id !== job.id), job])
     })
     es.addEventListener('task', (e) => {
       const task = JSON.parse((e as MessageEvent).data) as StudioTask
@@ -153,8 +161,11 @@ export const App: React.FC = () => {
           <button type="button" className={`nav-tab ${tab === 'studio' ? 'active' : ''}`} onClick={() => setTab('studio')}>
             创作台
           </button>
+          <button type="button" className={`nav-tab ${tab === 'loras' ? 'active' : ''}`} onClick={() => setTab('loras')}>
+            LoRA 中心
+          </button>
           <button type="button" className={`nav-tab ${tab === 'assets' ? 'active' : ''}`} onClick={() => setTab('assets')}>
-            引擎与模型中心
+            引擎与模型
           </button>
           <button type="button" className={`nav-tab ${tab === 'gallery' ? 'active' : ''}`} onClick={() => setTab('gallery')}>
             作品版本库 ({gallery.length})
@@ -208,9 +219,28 @@ export const App: React.FC = () => {
               tasks={tasks}
               chainedInput={chainedInput}
               onConsumeChained={() => setChainedInput(null)}
+              pendingLora={pendingLora}
+              onConsumeLora={() => setPendingLora(null)}
               onToast={showToast}
               onGoAssets={() => setTab('assets')}
               onPreviewImage={setLightboxImage}
+            />
+          )}
+          {tab === 'loras' && (
+            <LoraCenterPanel
+              inventory={inventory}
+              loraDownloads={loraDownloads}
+              onRefresh={async () => {
+                const inv = await api.scanAssets()
+                setInventory((prev) => ({ ...inv, proxy: prev?.proxy || { proxy: '', useHfMirror: false } }))
+              }}
+              onUseInStudio={(payload) => {
+                setPendingLora(payload)
+                setTab('studio')
+                showToast(`已将 LoRA 带入创作台！`)
+              }}
+              onPreviewImage={setLightboxImage}
+              onToast={showToast}
             />
           )}
           {tab === 'assets' && (

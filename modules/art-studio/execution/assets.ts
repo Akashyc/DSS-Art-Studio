@@ -41,6 +41,8 @@ export interface DiscoveredModelFile {
   displayName: string
   category?: string
   description?: string
+  triggerWords?: string[]
+  previewUrl?: string
   fullPath: string
   sizeBytes: number
   modifiedAt: string
@@ -176,33 +178,125 @@ export function scanCatalog(): AssetStatus[] {
 
 const MODEL_EXTS = new Set(['.safetensors', '.gguf', '.ckpt', '.pt', '.pth', '.bin', '.json'])
 
-function scanSubdir(dir: string, catalogNames: Set<string>): DiscoveredModelFile[] {
-  if (!fs.existsSync(dir)) return []
-  const items: DiscoveredModelFile[] = []
-  for (const name of fs.readdirSync(dir)) {
-    if (name.endsWith('.dss-part')) continue
-    const ext = path.extname(name).toLowerCase()
-    if (!MODEL_EXTS.has(ext)) continue
-    const full = path.join(dir, name)
+function extractSidecarInfo(filePath: string, engine: EngineId, relPath: string): {
+  triggerWords: string[]
+  previewUrl?: string
+  metaDesc?: string
+} {
+  const dir = path.dirname(filePath)
+  const ext = path.extname(filePath)
+  const stem = path.basename(filePath, ext)
+  const triggerSet = new Set<string>()
+  let metaDesc: string | undefined
+
+  const txtPath = path.join(dir, `${stem}.txt`)
+  if (fs.existsSync(txtPath)) {
     try {
-      const stat = fs.lstatSync(full)
-      if (!stat.isFile() || stat.isSymbolicLink()) continue
-      const friendly = FRIENDLY_LORA_META[name]
-      items.push({
-        filename: name,
-        displayName: friendly ? friendly.displayName : path.basename(name, ext),
-        category: friendly?.category,
-        description: friendly?.description,
-        fullPath: full,
-        sizeBytes: stat.size,
-        modifiedAt: stat.mtime.toISOString(),
-        inCatalog: catalogNames.has(name)
-      })
+      const text = fs.readFileSync(txtPath, 'utf-8').trim()
+      if (text) {
+        for (const part of text.split(/[\r\n,，]+/)) {
+          const t = part.trim()
+          if (t && t.length <= 120) triggerSet.add(t)
+        }
+      }
     } catch {
-      // skip unreadable
+      // ignore
     }
   }
-  return items.sort((a, b) => a.filename.localeCompare(b.filename))
+
+  const metaPath = path.join(dir, `${stem}.metadata.json`)
+  if (fs.existsSync(metaPath)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as Record<string, unknown>
+      const civ = raw?.civitai as Record<string, unknown> | undefined
+      const trained = (civ?.trainedWords || raw?.trainedWords || raw?.trigger_words) as unknown
+      if (Array.isArray(trained)) {
+        for (const w of trained) {
+          if (typeof w === 'string' && w.trim()) triggerSet.add(w.trim())
+        }
+      }
+      if (typeof raw?.notes === 'string' && raw.notes.trim()) {
+        metaDesc = raw.notes.trim().slice(0, 140)
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  let previewUrl: string | undefined
+  for (const imgExt of ['.webp', '.png', '.jpg', '.jpeg']) {
+    const imgPath = path.join(dir, `${stem}${imgExt}`)
+    if (fs.existsSync(imgPath)) {
+      const relImg = `${relPath.slice(0, -ext.length)}${imgExt}`.split('/').map(encodeURIComponent).join('/')
+      previewUrl = `/files/models/${engine}/loras/${relImg}`
+      break
+    }
+  }
+
+  return {
+    triggerWords: Array.from(triggerSet).slice(0, 12),
+    previewUrl,
+    metaDesc
+  }
+}
+
+function scanSubdir(dir: string, catalogNames: Set<string>, engine: EngineId, recursive = false): DiscoveredModelFile[] {
+  if (!fs.existsSync(dir)) return []
+  const items: DiscoveredModelFile[] = []
+
+  const walk = (currentDir: string, relPrefix: string) => {
+    for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
+      const name = entry.name
+      const full = path.join(currentDir, name)
+      if (entry.isDirectory()) {
+        if (recursive) {
+          walk(full, relPrefix ? `${relPrefix}/${name}` : name)
+        }
+        continue
+      }
+      if (name.endsWith('.dss-part') || name.endsWith('.part') || name.endsWith('.metadata.json')) continue
+      const ext = path.extname(name).toLowerCase()
+      if (!MODEL_EXTS.has(ext)) continue
+      try {
+        const stat = fs.lstatSync(full)
+        if (!stat.isFile() || stat.isSymbolicLink()) continue
+        const relPath = relPrefix ? `${relPrefix}/${name}` : name
+        const friendly = FRIENDLY_LORA_META[name]
+        const folderCategory = relPrefix ? relPrefix.split('/').join(' · ') : undefined
+        const sidecar = recursive ? extractSidecarInfo(full, engine, relPath) : { triggerWords: [] }
+        const category = friendly?.category || folderCategory || '未分类'
+        const baseLabel = path.basename(name, ext)
+        const displayName = friendly
+          ? friendly.displayName
+          : folderCategory
+            ? `[${folderCategory}] ${baseLabel}`
+            : baseLabel
+
+        items.push({
+          filename: relPath,
+          displayName,
+          category,
+          description: friendly?.description || sidecar.metaDesc,
+          triggerWords: sidecar.triggerWords.length > 0 ? sidecar.triggerWords : undefined,
+          previewUrl: sidecar.previewUrl,
+          fullPath: full,
+          sizeBytes: stat.size,
+          modifiedAt: stat.mtime.toISOString(),
+          inCatalog: catalogNames.has(name)
+        })
+      } catch {
+        // skip unreadable
+      }
+    }
+  }
+
+  walk(dir, '')
+  return items.sort((a, b) => {
+    const ca = a.category || ''
+    const cb = b.category || ''
+    if (ca !== cb) return ca.localeCompare(cb, 'zh-CN')
+    return a.displayName.localeCompare(b.displayName, 'zh-CN')
+  })
 }
 
 export function scanLocalModels(engine: EngineId): EngineLocalModels {
@@ -211,13 +305,13 @@ export function scanLocalModels(engine: EngineId): EngineLocalModels {
     ASSET_CATALOG.filter((e) => e.engine === engine).flatMap((e) => e.files.map((f) => f.filename))
   )
   return {
-    diffusion_models: scanSubdir(path.join(root, 'diffusion_models'), catalogNames),
-    text_encoders: scanSubdir(path.join(root, 'text_encoders'), catalogNames),
-    vae: scanSubdir(path.join(root, 'vae'), catalogNames),
-    loras: scanSubdir(path.join(root, 'loras'), catalogNames),
-    mmproj: scanSubdir(path.join(root, 'mmproj'), catalogNames),
-    config: scanSubdir(path.join(root, 'config'), catalogNames),
-    vae_approx: scanSubdir(path.join(root, 'vae_approx'), catalogNames)
+    diffusion_models: scanSubdir(path.join(root, 'diffusion_models'), catalogNames, engine, false),
+    text_encoders: scanSubdir(path.join(root, 'text_encoders'), catalogNames, engine, false),
+    vae: scanSubdir(path.join(root, 'vae'), catalogNames, engine, false),
+    loras: scanSubdir(path.join(root, 'loras'), catalogNames, engine, true),
+    mmproj: scanSubdir(path.join(root, 'mmproj'), catalogNames, engine, false),
+    config: scanSubdir(path.join(root, 'config'), catalogNames, engine, false),
+    vae_approx: scanSubdir(path.join(root, 'vae_approx'), catalogNames, engine, false)
   }
 }
 

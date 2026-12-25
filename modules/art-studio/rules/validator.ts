@@ -37,10 +37,11 @@ export function assertInsideRoot(targetPath: string, allowedRoot: string, label 
 }
 
 export function assertModelFile(engine: EngineId, subdir: string, filename: string): string {
-  if (!filename || filename.includes('..') || filename.includes('/') || filename.includes('\\')) {
+  const normalized = (filename || '').replace(/\\/g, '/').trim()
+  if (!normalized || normalized.startsWith('/') || normalized.includes('..') || /^[a-zA-Z]:/.test(normalized)) {
     throw new ValidationError(`非法模型文件名：${filename}`)
   }
-  const full = path.join(MODEL_DIRS[engine], subdir, filename)
+  const full = path.join(MODEL_DIRS[engine], subdir, ...normalized.split('/'))
   assertInsideRoot(full, MODEL_DIRS[engine], `模型文件 ${filename}`)
   if (!fs.existsSync(full)) {
     throw new ValidationError(`缺少模型文件：${engine}/${subdir}/${filename}`)

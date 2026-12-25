@@ -296,10 +296,50 @@ const server = http.createServer(async (req, res) => {
       })
     }
 
+    // Upload input image (raw binary stream up to 100 MB, no base64 bloat)
+    if (req.method === 'POST' && pathname === '/api/inputs/upload-file') {
+      const origName = path.basename(url.searchParams.get('filename') || 'image.png')
+      const kind = url.searchParams.get('kind') === 'mask' ? 'mask' : 'input'
+      const rawExt = path.extname(origName).toLowerCase()
+      const allowedExt = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.avif'])
+      const ext = allowedExt.has(rawExt) ? (rawExt === '.jpeg' ? '.jpg' : rawExt) : '.png'
+      const maxBytes = 100 * 1024 * 1024
+      fs.mkdirSync(INPUTS_ROOT, { recursive: true })
+      const name = `${kind}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}${ext}`
+      const fullPath = path.join(INPUTS_ROOT, name)
+      const ws = fs.createWriteStream(fullPath)
+      let total = 0
+      try {
+        for await (const chunk of req) {
+          const buf = chunk as Buffer
+          total += buf.length
+          if (total > maxBytes) {
+            ws.destroy()
+            fs.rmSync(fullPath, { force: true })
+            return sendJson(res, 413, { error: '单张参考图超过 100 MB 上限。' })
+          }
+          if (!ws.write(buf)) {
+            await new Promise<void>((resolve) => ws.once('drain', resolve))
+          }
+        }
+        await new Promise<void>((resolve, reject) => ws.end((err?: Error | null) => (err ? reject(err) : resolve())))
+      } catch (e) {
+        ws.destroy()
+        fs.rmSync(fullPath, { force: true })
+        throw e
+      }
+      return sendJson(res, 200, {
+        filename: name,
+        fullPath,
+        url: `/files/inputs/${name}`,
+        sizeBytes: total
+      })
+    }
+
     // Upload input image or mask (base64 data URL)
     if (req.method === 'POST' && pathname === '/api/inputs/upload') {
-      const body = await readJsonBody<{ dataUrl: string; filename?: string; kind?: string }>(req)
-      const match = /^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i.exec(body.dataUrl || '')
+      const body = await readJsonBody<{ dataUrl: string; filename?: string; kind?: string }>(req, 80 * 1024 * 1024)
+      const match = /^data:image\/(png|jpeg|jpg|webp|bmp|gif|avif);base64,(.+)$/i.exec(body.dataUrl || '')
       if (!match) return sendJson(res, 400, { error: '请上传有效的 PNG / JPEG / WebP 图片数据。' })
       const ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase()
       const buf = Buffer.from(match[2], 'base64')

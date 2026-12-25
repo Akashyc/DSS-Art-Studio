@@ -490,21 +490,65 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     setLoras(p.defaultLoras || [])
   }
 
+  const fileToCompressedDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const objUrl = URL.createObjectURL(file)
+      const img = new Image()
+      img.onload = () => {
+        URL.revokeObjectURL(objUrl)
+        const maxSide = 2560
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height))
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.max(1, Math.round(img.width * scale))
+        canvas.height = Math.max(1, Math.round(img.height * scale))
+        const ctx = canvas.getContext('2d')
+        if (!ctx) return reject(new Error('无法初始化画布压缩图片'))
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+        resolve(canvas.toDataURL('image/webp', 0.94))
+      }
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl)
+        reject(new Error('图片解码失败，请确认文件未损坏'))
+      }
+      img.src = objUrl
+    })
+
   const handleFileUpload = async (
     file: File,
     onDone: (uploaded: { path: string; url: string }) => void
   ) => {
-    const reader = new FileReader()
-    reader.onload = async () => {
-      try {
-        const res = await api.uploadInput(String(reader.result), 'input')
-        onDone({ path: res.fullPath, url: res.url })
-        onToast(`已上传素材：${res.filename}`)
-      } catch (e) {
-        onToast(e instanceof Error ? e.message : String(e))
+    try {
+      // 1. Prefer raw binary stream upload (supports up to 100 MB PNG without base64 bloat)
+      const res = await fetch(
+        `/api/inputs/upload-file?filename=${encodeURIComponent(file.name)}&kind=input`,
+        { method: 'POST', body: file }
+      )
+      if (res.ok) {
+        const data = (await res.json()) as { filename: string; fullPath: string; url: string }
+        onDone({ path: data.fullPath, url: data.url })
+        onToast(`已上传素材：${file.name}`)
+        return
       }
+      if (res.status !== 404) {
+        const errData = await res.json().catch(() => ({}))
+        throw new Error(errData?.error || `上传失败 (HTTP ${res.status})`)
+      }
+      // 2. Fallback when older backend hasn't restarted yet: base64 upload (auto-compress if >16 MB)
+      const dataUrl =
+        file.size > 16 * 1024 * 1024
+          ? await fileToCompressedDataUrl(file)
+          : await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader()
+              reader.onload = () => resolve(String(reader.result))
+              reader.onerror = () => reject(new Error('读取本地图片失败'))
+              reader.readAsDataURL(file)
+            })
+      const uploaded = await api.uploadInput(dataUrl, 'input')
+      onDone({ path: uploaded.fullPath, url: uploaded.url })
+      onToast(`已上传素材：${file.name}`)
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : String(e))
     }
-    reader.readAsDataURL(file)
   }
 
   const handleSubmit = async (dryRun: boolean) => {
@@ -854,11 +898,15 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   <input
                     type="file"
                     accept="image/*"
+                    multiple
                     hidden
-                    onChange={(e) =>
-                      e.target.files?.[0] &&
-                      handleFileUpload(e.target.files[0], (u) => setRefInputs((prev) => [...prev.slice(0, 3), u]))
-                    }
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files || []).slice(0, 4)
+                      e.target.value = ''
+                      for (const f of files) {
+                        void handleFileUpload(f, (u) => setRefInputs((prev) => [...prev.slice(0, 3), u]))
+                      }
+                    }}
                   />
                 </label>
               </div>

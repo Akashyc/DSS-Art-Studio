@@ -378,6 +378,104 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, toggleFavoriteLora(body.key))
     }
 
+    // Stream upload local LoRA (and optional sidecars .txt/.json/.png/.webp/.jpg) with auto engine detection
+    if (req.method === 'POST' && pathname === '/api/loras/upload') {
+      const rawName = (url.searchParams.get('filename') || '').trim()
+      const requestedEngine = (url.searchParams.get('engine') || 'auto').toLowerCase()
+      const fallbackEngine = (url.searchParams.get('fallbackEngine') || 'krea2').toLowerCase() as EngineId
+      const rawCategory = (url.searchParams.get('category') || '手动导入').trim()
+
+      const safeName = path.basename(rawName).replace(/[<>:"/\\|?*]/g, '_')
+      const ext = path.extname(safeName).toLowerCase()
+      const allowedExts = new Set(['.safetensors', '.txt', '.json', '.webp', '.png', '.jpg', '.jpeg'])
+      if (!safeName || !allowedExts.has(ext)) {
+        return sendJson(res, 400, { error: '仅支持导入 .safetensors LoRA 及其配套 .txt / .metadata.json / 预览图文件。' })
+      }
+      const safeCat = rawCategory.replace(/\.\./g, '').replace(/[<>:"|?*\\]/g, '').replace(/^\/+|\/+$/g, '') || '手动导入'
+
+      const tmpDir = path.join(DATA_ROOT, 'derived', 'lora-uploads')
+      fs.mkdirSync(tmpDir, { recursive: true })
+      const tmpFile = path.join(tmpDir, `${Date.now()}-${crypto.randomBytes(3).toString('hex')}-${safeName}`)
+
+      await new Promise<void>((resolve, reject) => {
+        const ws = fs.createWriteStream(tmpFile)
+        req.on('error', (err) => {
+          ws.destroy()
+          reject(err)
+        })
+        ws.on('error', reject)
+        ws.on('finish', () => resolve())
+        req.pipe(ws)
+      })
+
+      let targetEngine: EngineId = ['krea2', 'moss', 'tela'].includes(requestedEngine)
+        ? (requestedEngine as EngineId)
+        : ['krea2', 'moss', 'tela'].includes(fallbackEngine)
+          ? fallbackEngine
+          : 'krea2'
+      let detectedBy = requestedEngine === 'auto' ? 'fallback' : 'manual'
+
+      if (requestedEngine === 'auto') {
+        const lower = safeName.toLowerCase()
+        if (lower.includes('moss')) {
+          targetEngine = 'moss'
+          detectedBy = 'filename'
+        } else if (lower.includes('minimax') || lower.includes('pi_h3') || lower.includes('pih3') || lower.includes('pika_h3')) {
+          targetEngine = 'tela'
+          detectedBy = 'filename'
+        } else if (lower.includes('krea')) {
+          targetEngine = 'krea2'
+          detectedBy = 'filename'
+        } else if (ext === '.safetensors') {
+          try {
+            const fd = fs.openSync(tmpFile, 'r')
+            try {
+              const lenBuf = Buffer.alloc(8)
+              fs.readSync(fd, lenBuf, 0, 8, 0)
+              const hlen = Number(lenBuf.readBigUInt64LE(0))
+              const readLen = Math.min(hlen, 1024 * 1024)
+              const hdrBuf = Buffer.alloc(readLen)
+              fs.readSync(fd, hdrBuf, 0, readLen, 8)
+              const hdrText = hdrBuf.toString('utf-8')
+              const hdrLower = hdrText.toLowerCase()
+              if (hdrLower.includes('moss-image') || hdrLower.includes('moss_image') || hdrLower.includes('lora_unet_layers_0_proj_ffn_down')) {
+                targetEngine = 'moss'
+                detectedBy = 'safetensors-header'
+              } else if (hdrLower.includes('minimax') || hdrLower.includes('pi_h3') || hdrLower.includes('pih3')) {
+                targetEngine = 'tela'
+                detectedBy = 'safetensors-header'
+              } else if (hdrLower.includes('krea') || hdrLower.includes('diffusion_model.blocks.0.attn.wk') || hdrLower.includes('transformer.img_in.lora_a')) {
+                targetEngine = 'krea2'
+                detectedBy = 'safetensors-header'
+              }
+            } finally {
+              fs.closeSync(fd)
+            }
+          } catch {
+            // keep fallback
+          }
+        }
+      }
+
+      const loraRoot = path.join(MODEL_DIRS[targetEngine], 'loras')
+      const destDir = path.join(loraRoot, ...safeCat.split('/'))
+      fs.mkdirSync(destDir, { recursive: true })
+      const destFile = path.join(destDir, safeName)
+      assertInsideRoot(destFile, loraRoot, 'LoRA 目标路径')
+      fs.renameSync(tmpFile, destFile)
+      const stat = fs.statSync(destFile)
+      broadcast('inventory', getFullAssetInventory())
+      return sendJson(res, 200, {
+        ok: true,
+        engine: targetEngine,
+        detectedBy,
+        category: safeCat,
+        filename: `${safeCat}/${safeName}`,
+        fullPath: destFile,
+        sizeBytes: stat.size
+      })
+    }
+
     // Recipes
     if (req.method === 'GET' && pathname === '/api/recipes') {
       return sendJson(res, 200, listRecipes())

@@ -681,6 +681,21 @@ a:hover {
   box-shadow: var(--shadow);
 }
 
+.dropzone {
+  border: 2px dashed var(--border-strong);
+  border-radius: 14px;
+  padding: 32px 20px;
+  text-align: center;
+  background: var(--bg-card-subtle);
+  transition: all 0.16s ease;
+}
+
+.dropzone.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  transform: scale(1.01);
+}
+
 /* 任务队列卡片（杜绝挤压，默认进度条） */
 .task-list {
   display: flex;

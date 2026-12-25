@@ -47,6 +47,57 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
   const [onlineResults, setOnlineResults] = useState<OnlineLoraItem[]>([])
   const [searchingOnline, setSearchingOnline] = useState(false)
   const [triggerModal, setTriggerModal] = useState<{ title: string; text: string } | null>(null)
+  const [importOpen, setImportOpen] = useState(false)
+  const [importEngine, setImportEngine] = useState<'auto' | EngineId>('auto')
+  const [importCategory, setImportCategory] = useState('画风')
+  const [dragOver, setDragOver] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const [importResults, setImportResults] = useState<Array<{ name: string; status: string; detail: string }>>([])
+
+  const handleImportFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList)
+    if (files.length === 0) return
+    setUploading(true)
+    const results: Array<{ name: string; status: string; detail: string }> = []
+    // Process .safetensors first so sidecars can inherit detected engine when using auto
+    const sorted = [...files].sort((a, b) => (a.name.endsWith('.safetensors') ? -1 : b.name.endsWith('.safetensors') ? 1 : 0))
+    const stemEngineMap = new Map<string, EngineId>()
+
+    for (const file of sorted) {
+      const stem = file.name.replace(/\.(metadata\.json|safetensors|txt|webp|png|jpg|jpeg)$/i, '')
+      const effectiveEngine =
+        importEngine === 'auto' && !file.name.toLowerCase().endsWith('.safetensors') && stemEngineMap.has(stem)
+          ? stemEngineMap.get(stem)!
+          : importEngine
+      try {
+        const res = await fetch(
+          `/api/loras/upload?filename=${encodeURIComponent(file.name)}&engine=${effectiveEngine}&fallbackEngine=${engine}&category=${encodeURIComponent(importCategory)}`,
+          { method: 'POST', body: file }
+        )
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`)
+        if (file.name.toLowerCase().endsWith('.safetensors')) {
+          stemEngineMap.set(stem, data.engine as EngineId)
+        }
+        results.push({
+          name: file.name,
+          status: 'ok',
+          detail: `已归入 ${String(data.engine).toUpperCase()} / ${data.filename}${data.detectedBy === 'safetensors-header' ? '（自动识别权重头）' : data.detectedBy === 'filename' ? '（自动识别文件名）' : ''}`
+        })
+      } catch (e) {
+        results.push({
+          name: file.name,
+          status: 'err',
+          detail: e instanceof Error ? e.message : String(e)
+        })
+      }
+      setImportResults([...results])
+    }
+    setUploading(false)
+    await onRefresh()
+    const okCount = results.filter((r) => r.status === 'ok').length
+    if (okCount > 0) onToast(`成功导入 ${okCount} 个 LoRA / 配套文件！`)
+  }
 
   useEffect(() => {
     void api
@@ -144,6 +195,16 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                 线上精选 & 搜索下载
               </button>
             </div>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => {
+                setImportResults([])
+                setImportOpen(true)
+              }}
+            >
+              + 拖入导入 LoRA
+            </button>
             <button type="button" className="btn btn-sm" onClick={onRefresh}>
               重新扫描
             </button>
@@ -476,6 +537,91 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
           </div>
         </div>
       )}
+      {importOpen && (
+        <div className="modal-backdrop" onClick={() => !uploading && setImportOpen(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header" style={{ marginBottom: 14 }}>
+              <div>
+                <h3 className="card-title">拖入导入本地 LoRA（自动归位对应目录）</h3>
+                <p className="card-sub">支持一次拖入多个 .safetensors 及同名触发词 .txt / 预览图，自动识别底模并放进对应文件夹。</p>
+              </div>
+              <button type="button" className="btn btn-sm" disabled={uploading} onClick={() => setImportOpen(false)}>
+                关闭
+              </button>
+            </div>
+
+            <div className="row-2 field">
+              <div>
+                <div className="field-label">归属引擎</div>
+                <select
+                  className="select"
+                  value={importEngine}
+                  onChange={(e) => setImportEngine(e.target.value as 'auto' | EngineId)}
+                >
+                  <option value="auto">自动识别底模（推荐 · 读取权重头/文件名）</option>
+                  <option value="krea2">强制放入 Krea2</option>
+                  <option value="moss">强制放入 MOSS</option>
+                  <option value="tela">强制放入 Tela (H3)</option>
+                </select>
+              </div>
+              <div>
+                <div className="field-label">保存分类子目录</div>
+                <input
+                  className="input"
+                  value={importCategory}
+                  onChange={(e) => setImportCategory(e.target.value)}
+                  placeholder="例如 画风 / 角色/自定义 / 加速"
+                />
+              </div>
+            </div>
+
+            <div
+              className={`dropzone ${dragOver ? 'active' : ''}`}
+              onDragOver={(e) => {
+                e.preventDefault()
+                setDragOver(true)
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault()
+                setDragOver(false)
+                if (!uploading && e.dataTransfer.files?.length) {
+                  void handleImportFiles(e.dataTransfer.files)
+                }
+              }}
+            >
+              <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>
+                {uploading ? '正在流式写入并自动识别底模...' : '把下载好的 LoRA 文件拖到这里'}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-dim)', marginBottom: 12 }}>
+                支持 .safetensors、.txt 触发词、.metadata.json 及 .webp / .png / .jpg 预览图
+              </div>
+              <label className="btn btn-sm btn-primary">
+                或点击选择本地文件
+                <input
+                  type="file"
+                  multiple
+                  accept=".safetensors,.txt,.json,.webp,.png,.jpg,.jpeg"
+                  hidden
+                  disabled={uploading}
+                  onChange={(e) => e.target.files?.length && void handleImportFiles(e.target.files)}
+                />
+              </label>
+            </div>
+
+            {importResults.length > 0 && (
+              <div className="log-box" style={{ marginTop: 12, maxHeight: 180 }}>
+                {importResults.map((r, i) => (
+                  <div key={i} style={{ color: r.status === 'ok' ? 'var(--ok)' : 'var(--err)', marginBottom: 4 }}>
+                    {r.status === 'ok' ? '✓' : '×'} {r.name} — {r.detail}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {triggerModal && (
         <div className="modal-backdrop" onClick={() => setTriggerModal(null)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>

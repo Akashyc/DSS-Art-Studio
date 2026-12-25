@@ -111,6 +111,30 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     return () => window.clearInterval(timer)
   }, [hasRunningTask])
 
+  const formatAspectRatio = (w: number, h: number): string => {
+    if (!w || !h || w <= 0 || h <= 0) return ''
+    const ratio = w / h
+    const standards: Array<[string, number]> = [
+      ['1:1', 1],
+      ['4:3', 4 / 3],
+      ['3:4', 3 / 4],
+      ['16:9', 16 / 9],
+      ['9:16', 9 / 16],
+      ['3:2', 3 / 2],
+      ['2:3', 2 / 3],
+      ['21:9', 21 / 9]
+    ]
+    for (const [label, val] of standards) {
+      if (Math.abs(ratio - val) < 0.002) return label
+      if (Math.abs(ratio - val) / val < 0.045) return `≈${label}`
+    }
+    const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b))
+    const g = gcd(Math.round(w), Math.round(h))
+    const rw = Math.round(w) / g
+    const rh = Math.round(h) / g
+    return rw <= 32 && rh <= 32 ? `${rw}:${rh}` : `${ratio.toFixed(2)}:1`
+  }
+
   const formatElapsed = (t: StudioTask): string => {
     if (t.status === 'queued') return '等待中'
     let ms = t.version?.durationMs ?? 0
@@ -421,15 +445,19 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
           {mode !== 'tela-upscale' && (
             <div className="field">
               <div className="field-label">
-                <span>画幅尺寸（{engine === 'tela' ? 'Tela 要求宽高为 32 的倍数' : '要求宽高为 16 的倍数'}）</span>
+                <span>
+                  画幅尺寸（{engine === 'tela' ? 'Tela 要求宽高为 32 的倍数' : '要求宽高为 16 的倍数'}
+                  {formatAspectRatio(width, height) ? ` · 当前比例 ${formatAspectRatio(width, height)}` : ''}）
+                </span>
                 <div className="size-chips">
                   {[
-                    { label: '768×1024', w: 768, h: 1024 },
-                    { label: '1024×768', w: 1024, h: 768 },
-                    { label: '1024×1024', w: 1024, h: 1024 },
-                    { label: '864×480 视频', w: 864, h: 480 },
-                    { label: '1280×736 16:9', w: 1280, h: 736 },
-                    { label: '1920×1088', w: 1920, h: 1088 }
+                    { label: '768×1024 · 3:4', w: 768, h: 1024 },
+                    { label: '1024×768 · 4:3', w: 1024, h: 768 },
+                    { label: '1024×1024 · 1:1', w: 1024, h: 1024 },
+                    { label: '864×480 · 16:9', w: 864, h: 480 },
+                    { label: '1280×736 · 16:9', w: 1280, h: 736 },
+                    { label: '736×1280 · 9:16', w: 736, h: 1280 },
+                    { label: '1920×1088 · 16:9', w: 1920, h: 1088 }
                   ].map((sz) => (
                     <button
                       key={sz.label}

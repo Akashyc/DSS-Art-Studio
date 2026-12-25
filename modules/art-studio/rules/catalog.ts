@@ -170,35 +170,14 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     ]
   },
   {
-    id: 'krea2-qwen3vl-q4km',
-    engine: 'krea2',
-    kind: 'text_encoder',
-    name: 'Qwen3-VL 4B Q4_K_M 编码器（上游模板推荐）',
-    version: 'Q4_K_M',
-    license: 'Apache-2.0',
-    licenseUrl: 'https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF',
-    description: 'stable-diffusion.cpp 官方 Krea2 模板推荐的 4-bit 文本编码器，8 GB 显存更省内存。',
-    vramHint: '约 2.5 GB',
-    recommended: true,
-    files: [
-      {
-        id: 'qwen3vl-4b-q4km-gguf',
-        filename: 'Qwen3VL-4B-Instruct-Q4_K_M.gguf',
-        targetDir: krea2ModelDir('text_encoders'),
-        url: 'https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen3VL-4B-Instruct-Q4_K_M.gguf',
-        guideUrl: 'https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/tree/main'
-      }
-    ]
-  },
-  {
     id: 'krea2-qwen3vl-fp8',
     engine: 'krea2',
     kind: 'text_encoder',
-    name: 'Qwen3-VL 4B FP8 编码器（参考图首选 · 无色块）',
+    name: 'Qwen3-VL 4B FP8 编码器（推荐 · 文生图/参考图通用无色块）',
     version: 'fp8-scaled',
     license: 'Apache-2.0',
     licenseUrl: 'https://huggingface.co/Comfy-Org/Krea-2',
-    description: '内置完整原生视觉权重的 FP8 编码器，Krea2 参考图模式会自动优先使用它，彻底避免 GGUF + Q8 mmproj 的黑块伪影。',
+    description: '内置完整原生视觉权重的 FP8 编码器，文生图与参考图统一使用它，彻底避免 GGUF 量化视觉投影的黑块伪影。',
     vramHint: '5.24 GB',
     recommended: true,
     files: [
@@ -208,27 +187,6 @@ export const ASSET_CATALOG: CatalogEntry[] = [
         targetDir: krea2ModelDir('text_encoders'),
         url: 'https://huggingface.co/Comfy-Org/Krea-2/resolve/main/text_encoders/qwen3vl_4b_fp8_scaled.safetensors',
         guideUrl: 'https://huggingface.co/Comfy-Org/Krea-2/tree/main/text_encoders'
-      }
-    ]
-  },
-  {
-    id: 'krea2-qwen3vl-mmproj',
-    engine: 'krea2',
-    kind: 'mmproj',
-    name: 'Qwen3-VL 4B 视觉投影 (mmproj Q8_0 · 备选)',
-    version: 'Q8_0',
-    license: 'Apache-2.0',
-    licenseUrl: 'https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF',
-    description: '仅作极低内存备选：实测在 sd-cli 的 Krea2 参考图模式下易出现 16×16 黑块噪点，推荐优先使用上方 FP8 编码器。',
-    vramHint: '约 450 MB',
-    recommended: false,
-    files: [
-      {
-        id: 'qwen3vl-4b-mmproj-q8',
-        filename: 'mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf',
-        targetDir: krea2ModelDir('mmproj'),
-        url: 'https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf',
-        guideUrl: 'https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/tree/main'
       }
     ]
   },
@@ -620,23 +578,23 @@ export const ASSET_CATALOG: CatalogEntry[] = [
 
 export const RECOMMENDED_PRESETS: RecommendedPreset[] = [
   {
-    id: 'krea2-turbo-upstream-8g',
+    id: 'krea2-turbo-fp8-8g',
     engine: 'krea2',
-    name: 'Krea2 Turbo 8步 · 上游推荐搭配 (8G)',
-    description: 'Krea2 Turbo INT8 + Qwen3-VL Q4_K_M + Wan 2.1 VAE，最省内存、出图快。',
+    name: 'Krea2 Turbo 8步 · FP8 视觉推荐搭配 (8G)',
+    description: 'Krea2 Turbo INT8 + Qwen3-VL 4B FP8（内置原生视觉权重，无色块）+ Wan 2.1 VAE。',
     vramProfile: 'vram-8g',
     diffusionFile: 'krea2_turbo_int8_convrot.safetensors',
-    textEncoderFile: 'Qwen3VL-4B-Instruct-Q4_K_M.gguf',
+    textEncoderFile: 'qwen3vl_4b_fp8_scaled.safetensors',
     vaeFile: 'wan_2.1_vae.safetensors',
     defaultSteps: 8,
     defaultCfg: 1.0,
-    requiredAssetIds: ['engine-sd-cpp', 'krea2-turbo-int8', 'krea2-qwen3vl-q4km', 'krea2-wan21-vae']
+    requiredAssetIds: ['engine-sd-cpp', 'krea2-turbo-int8', 'krea2-qwen3vl-fp8', 'krea2-wan21-vae']
   },
   {
     id: 'krea2-turbo-fp8-local',
     engine: 'krea2',
-    name: 'Krea2 Turbo 8步 · 本地 FP8 搭配',
-    description: 'Krea2 Turbo INT8 + Qwen3-VL FP8 + Qwen Image VAE（直接复用本地已备权重）。',
+    name: 'Krea2 Turbo 8步 · FP8 + Qwen VAE 备选搭配',
+    description: 'Krea2 Turbo INT8 + Qwen3-VL FP8 + Qwen Image VAE。',
     vramProfile: 'vram-8g',
     diffusionFile: 'krea2_turbo_int8_convrot.safetensors',
     textEncoderFile: 'qwen3vl_4b_fp8_scaled.safetensors',

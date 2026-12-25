@@ -58,7 +58,7 @@ export const krea2Adapter: EngineAdapter = {
     fs.mkdirSync(outputDir, { recursive: true })
 
     const diffusionFile = request.diffusionFile || 'krea2_turbo_int8_convrot.safetensors'
-    let textEncoderFile = request.textEncoderFile || 'Qwen3VL-4B-Instruct-Q4_K_M.gguf'
+    let textEncoderFile = request.textEncoderFile || 'qwen3vl_4b_fp8_scaled.safetensors'
     const vaeFile = request.vaeFile || 'wan_2.1_vae.safetensors'
 
     const diffusionPath = assertModelFile('krea2', 'diffusion_models', diffusionFile)

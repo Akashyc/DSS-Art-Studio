@@ -2,7 +2,13 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { MODEL_DIRS, type EngineId } from '../config.js'
-import { ASSET_CATALOG, RECOMMENDED_PRESETS, type CatalogEntry, type CatalogFile } from '../rules/catalog.js'
+import {
+  ASSET_CATALOG,
+  FRIENDLY_LORA_META,
+  RECOMMENDED_PRESETS,
+  type CatalogEntry,
+  type CatalogFile
+} from '../rules/catalog.js'
 
 export interface FileStatus {
   id: string
@@ -32,6 +38,9 @@ export interface AssetStatus {
 
 export interface DiscoveredModelFile {
   filename: string
+  displayName: string
+  category?: string
+  description?: string
   fullPath: string
   sizeBytes: number
   modifiedAt: string
@@ -178,8 +187,12 @@ function scanSubdir(dir: string, catalogNames: Set<string>): DiscoveredModelFile
     try {
       const stat = fs.lstatSync(full)
       if (!stat.isFile() || stat.isSymbolicLink()) continue
+      const friendly = FRIENDLY_LORA_META[name]
       items.push({
         filename: name,
+        displayName: friendly ? friendly.displayName : path.basename(name, ext),
+        category: friendly?.category,
+        description: friendly?.description,
         fullPath: full,
         sizeBytes: stat.size,
         modifiedAt: stat.mtime.toISOString(),

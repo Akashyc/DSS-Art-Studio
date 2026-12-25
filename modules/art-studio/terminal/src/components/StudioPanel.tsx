@@ -635,44 +635,55 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   + 添加 LoRA
                 </button>
               </div>
-              {loras.map((lora, idx) => (
-                <div className="lora-row" key={idx}>
-                  <select
-                    className="select"
-                    value={lora.file}
-                    onChange={(e) =>
-                      setLoras((prev) => prev.map((item, i) => (i === idx ? { ...item, file: e.target.value } : item)))
-                    }
-                  >
-                    <option value="">-- 选择 LoRA --</option>
-                    {(localModels?.loras || []).map((f) => (
-                      <option key={f.filename} value={f.filename}>
-                        {f.filename}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    className="input"
-                    type="number"
-                    step={0.1}
-                    min={-2}
-                    max={3}
-                    value={lora.strength}
-                    onChange={(e) =>
-                      setLoras((prev) =>
-                        prev.map((item, i) => (i === idx ? { ...item, strength: Number(e.target.value) } : item))
-                      )
-                    }
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-danger"
-                    onClick={() => setLoras((prev) => prev.filter((_, i) => i !== idx))}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
+              {loras.map((lora, idx) => {
+                const matched = (localModels?.loras || []).find((f) => f.filename === lora.file)
+                return (
+                  <div key={idx} style={{ marginBottom: 10 }}>
+                    <div className="lora-row" style={{ marginBottom: 4 }}>
+                      <select
+                        className="select"
+                        value={lora.file}
+                        onChange={(e) =>
+                          setLoras((prev) => prev.map((item, i) => (i === idx ? { ...item, file: e.target.value } : item)))
+                        }
+                      >
+                        <option value="">-- 选择 LoRA --</option>
+                        {(localModels?.loras || []).map((f) => (
+                          <option key={f.filename} value={f.filename}>
+                            {f.displayName || f.filename}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        className="input"
+                        type="number"
+                        step={0.1}
+                        min={-2}
+                        max={3}
+                        title="LoRA 强度"
+                        value={lora.strength}
+                        onChange={(e) =>
+                          setLoras((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, strength: Number(e.target.value) } : item))
+                          )
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        onClick={() => setLoras((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        ×
+                      </button>
+                    </div>
+                    {matched?.description && (
+                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)', paddingLeft: 4 }}>
+                        {matched.description}（原文件：{matched.filename}）
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           )}
 

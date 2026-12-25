@@ -53,6 +53,9 @@ export interface AssetStatus {
 
 export interface DiscoveredModelFile {
   filename: string
+  displayName?: string
+  category?: string
+  description?: string
   fullPath: string
   sizeBytes: number
   modifiedAt: string

@@ -670,3 +670,100 @@ export const RECOMMENDED_PRESETS: RecommendedPreset[] = [
 export function getCatalogEntry(id: string): CatalogEntry | undefined {
   return ASSET_CATALOG.find((e) => e.id === id)
 }
+
+export interface FriendlyModelMeta {
+  displayName: string
+  category: string
+  description: string
+}
+
+export const FRIENDLY_LORA_META: Record<string, FriendlyModelMeta> = {
+  // Tela / H3
+  'pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors': {
+    displayName: '[加速] pi-H3 1.5 两步极速预览',
+    category: '加速',
+    description: '2 步快速验证构图和动态趋势，出图最快（建议步数填 2）。'
+  },
+  'pi_h3_1_5_4step_dwd_adapter_int8_convrot.safetensors': {
+    displayName: '[加速] pi-H3 1.5 四步均衡版（推荐）',
+    category: '加速',
+    description: '4 步兼顾画面精致度与速度，单帧生图和 3 秒短片首选（建议步数填 4）。'
+  },
+  'pika_h3_flex_turbo_8step_hd_ref2va.safetensors': {
+    displayName: '[高清参考] Pika Ref2VA 八步高清',
+    category: '参考',
+    description: '8 步高清多参考融合适配器，适合精细人物/物体参考（建议步数填 8）。'
+  },
+  // MOSS
+  'moss_image_edit_lora_rank_64_bf16.safetensors': {
+    displayName: '[编辑] MOSS 参考图与指令编辑适配器',
+    category: '编辑',
+    description: '多图参考编辑（1–4 张）和按指令精准改图必需，推荐强度 1.0。'
+  },
+  'moss_image_sft_4_steps_lora_v2_600_avg_rank_72_bf16.safetensors': {
+    displayName: '[加速] MOSS 四步极速出图 LoRA',
+    category: '加速',
+    description: '把 MOSS 采样压缩到 4 步快速出图（建议步数填 4、CFG 填 1.0）。'
+  },
+  // Krea2
+  'BArtstyle-KREA2-V2-1024.safetensors': {
+    displayName: '[画风] BArtstyle 精致二次元插画风',
+    category: '画风',
+    description: '色彩通透、线条细腻的二次元插画画风增强，推荐强度 0.6–0.9。'
+  },
+  'Krea2_Lumen.safetensors': {
+    displayName: '[画风] Lumen 柔光通透光影增强',
+    category: '画风',
+    description: '强化通透柔光、氛围层次与立体光影质感，推荐强度 0.5–0.8。'
+  },
+  'krea2_retroanime.safetensors': {
+    displayName: '[画风] 复古赛璐璐动画风',
+    category: '画风',
+    description: '90 年代手绘赛璐璐动画质感与复古胶片色调，推荐强度 0.6–1.0。'
+  },
+  'krea2_vintagetarot.safetensors': {
+    displayName: '[画风] 复古塔罗牌插画风',
+    category: '画风',
+    description: '古典版画纹样与塔罗牌装饰风格，推荐强度 0.6–1.0。'
+  },
+  'krea2_style_reference.safetensors': {
+    displayName: '[参考] Krea2 画风参考适配器',
+    category: '参考',
+    description: '搭配参考图使用，用于提取单张或双张参考图的笔触与色调。'
+  },
+  'age_slider_krea2.safetensors': {
+    displayName: '[微调] 人物年龄滑块（正值成熟 / 负值减龄）',
+    category: '微调',
+    description: '细调画面人物的年龄感，正值更成熟、负值更年轻（建议 -1.0 ~ 1.0）。'
+  },
+  'dry_meter_krea2.safetensors': {
+    displayName: '[微调] 画面质感干湿滑块',
+    category: '微调',
+    description: '调节皮肤/画面光泽与湿润感（建议 -1.0 ~ 1.0）。'
+  },
+  'krea2_lineart_edit_v1.safetensors': {
+    displayName: '[控制] 精细线稿重绘控制',
+    category: '控制',
+    description: '按精细线稿约束构图进行上色或重绘（需配合参考图使用）。'
+  },
+  'krea2_lineart_coarse_edit_v1.safetensors': {
+    displayName: '[控制] 粗线稿构图控制',
+    category: '控制',
+    description: '按粗略草图/线稿引导大形构图，保留更高自由度。'
+  },
+  'depth-control-lora.safetensors': {
+    displayName: '[控制] 深度图空间控制',
+    category: '控制',
+    description: '按深度图控制前后景空间纵深关系。'
+  },
+  'DWPoseKrea2Astro_epoch_15.safetensors': {
+    displayName: '[控制] DWPose 人物姿势控制',
+    category: '控制',
+    description: '按 DWPose 骨架图控制人物肢体动作。'
+  },
+  'krea2_turbo_openpose_controlnet.safetensors': {
+    displayName: '[控制] OpenPose 人物姿势控制',
+    category: '控制',
+    description: '按 OpenPose 姿态图引导人物站姿与手势。'
+  }
+}

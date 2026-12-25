@@ -62,7 +62,9 @@ export const mossAdapter: EngineAdapter = {
     const textEncoderPath = assertModelFile('moss', 'text_encoders', textEncoderFile)
     const vaePath = assertModelFile('moss', 'vae', vaeFile)
     const configDir = path.join(MODEL_DIRS.moss, 'config')
-    assertModelFile('moss', 'config', 'tokenizer.json')
+    if (!fs.existsSync(path.join(configDir, 'transformer', 'config.json')) || !fs.existsSync(path.join(configDir, 'tokenizer', 'tokenizer.json'))) {
+      throw new Error('缺少 MOSS 运行配置与分词器（transformer/config.json 或 tokenizer/tokenizer.json），请前往「引擎与模型中心」点击一键下载补齐。')
+    }
 
     const outputFile = path.join(outputDir, 'output.png')
     const width = request.width ?? profile.moss.defaultWidth

@@ -386,27 +386,69 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     id: 'moss-tokenizer-config',
     engine: 'moss',
     kind: 'config',
-    name: 'MOSS 运行配置与分词器',
-    version: 'qwen3.5-tokenizer',
+    name: 'MOSS 运行配置与分词器（完整 Bundle 结构）',
+    version: 'moss-image-sft-config',
     license: 'Apache-2.0',
-    licenseUrl: 'https://github.com/ShallowElec/MossStudio/blob/v2.0.2/docs/reference/models.md',
-    description: 'MossInfer 加载 Qwen3.5 编码器必需的 tokenizer.json 与 tokenizer_config.json。',
-    vramHint: '< 20 MB',
+    licenseUrl: 'https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT',
+    description: 'MossInfer 加载单文件底模、文本编码器和 VAE 必需的结构配置、采样器配置与 Qwen3.5 分词器（约 20 MB）。',
+    vramHint: '约 20 MB',
     recommended: true,
     files: [
       {
+        id: 'moss-model-index',
+        filename: 'model_index.json',
+        targetDir: mossModelDir('config'),
+        url: 'https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/resolve/main/model_index.json',
+        guideUrl: 'https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/tree/main'
+      },
+      {
+        id: 'moss-scheduler-cfg',
+        filename: 'scheduler_config.json',
+        targetDir: path.join(mossModelDir('config'), 'scheduler'),
+        url: 'https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/resolve/main/scheduler/scheduler_config.json',
+        guideUrl: 'https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/tree/main/scheduler'
+      },
+      {
+        id: 'moss-transformer-cfg',
+        filename: 'config.json',
+        targetDir: path.join(mossModelDir('config'), 'transformer'),
+        url: 'https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/resolve/main/transformer/config.json',
+        guideUrl: 'https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/tree/main/transformer'
+      },
+      {
+        id: 'moss-te-cfg',
+        filename: 'config.json',
+        targetDir: path.join(mossModelDir('config'), 'text_encoder'),
+        url: 'https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/resolve/main/text_encoder/config.json',
+        guideUrl: 'https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/tree/main/text_encoder'
+      },
+      {
+        id: 'moss-vae-cfg',
+        filename: 'config.json',
+        targetDir: path.join(mossModelDir('config'), 'vae'),
+        url: 'https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/resolve/main/vae/config.json',
+        guideUrl: 'https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/tree/main/vae'
+      },
+      {
         id: 'moss-tokenizer-json',
         filename: 'tokenizer.json',
-        targetDir: mossModelDir('config'),
-        url: 'https://huggingface.co/Qwen/Qwen3-8B/resolve/main/tokenizer.json',
-        guideUrl: 'https://github.com/ShallowElec/MossStudio/blob/v2.0.2/docs/reference/models.md'
+        targetDir: path.join(mossModelDir('config'), 'tokenizer'),
+        url: 'https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/resolve/main/tokenizer/tokenizer.json',
+        guideUrl: 'https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/tree/main/tokenizer'
       },
       {
         id: 'moss-tokenizer-config-json',
         filename: 'tokenizer_config.json',
-        targetDir: mossModelDir('config'),
-        url: 'https://huggingface.co/Qwen/Qwen3-8B/resolve/main/tokenizer_config.json',
-        guideUrl: 'https://github.com/ShallowElec/MossStudio/blob/v2.0.2/docs/reference/models.md'
+        targetDir: path.join(mossModelDir('config'), 'tokenizer'),
+        url: 'https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/resolve/main/tokenizer/tokenizer_config.json',
+        guideUrl: 'https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/tree/main/tokenizer'
+      },
+      {
+        id: 'moss-chat-template',
+        filename: 'chat_template.jinja',
+        targetDir: path.join(mossModelDir('config'), 'tokenizer'),
+        url: 'https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/resolve/main/tokenizer/chat_template.jinja',
+        guideUrl: 'https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT/tree/main/tokenizer'
       }
     ]
   },

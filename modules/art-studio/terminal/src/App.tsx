@@ -182,17 +182,17 @@ export const App: React.FC = () => {
           <button type="button" className={`nav-tab ${tab === 'studio' ? 'active' : ''}`} onClick={() => setTab('studio')}>
             创作台
           </button>
-          <button type="button" className={`nav-tab ${tab === 'loras' ? 'active' : ''}`} onClick={() => setTab('loras')}>
-            LoRA 中心
+          <button type="button" className={`nav-tab ${tab === 'gallery' ? 'active' : ''}`} onClick={() => setTab('gallery')}>
+            作品库 ({gallery.length})
           </button>
           <button type="button" className={`nav-tab ${tab === 'assets' ? 'active' : ''}`} onClick={() => setTab('assets')}>
             引擎与模型
           </button>
-          <button type="button" className={`nav-tab ${tab === 'gallery' ? 'active' : ''}`} onClick={() => setTab('gallery')}>
-            作品版本库 ({gallery.length})
+          <button type="button" className={`nav-tab ${tab === 'loras' ? 'active' : ''}`} onClick={() => setTab('loras')}>
+            LoRA 中心
           </button>
           <button type="button" className={`nav-tab ${tab === 'mcp' ? 'active' : ''}`} onClick={() => setTab('mcp')}>
-            Agent 连接 (MCP)
+            Agent 连接
           </button>
         </nav>
 

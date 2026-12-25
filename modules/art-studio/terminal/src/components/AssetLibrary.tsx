@@ -5,7 +5,8 @@ import type {
   EngineDoctorResult,
   EngineId,
   HardwareProfile,
-  ProxySettings
+  ProxySettings,
+  ResidentStatus
 } from '../types'
 
 interface AssetLibraryProps {
@@ -34,6 +35,38 @@ export const AssetLibrary: React.FC<AssetLibraryProps> = ({ inventory, hardware,
   const [guideOpen, setGuideOpen] = useState<Record<string, boolean>>({})
   const [doctor, setDoctor] = useState<Record<EngineId, EngineDoctorResult> | null>(null)
   const [checkingDoctor, setCheckingDoctor] = useState(false)
+  const [resident, setResident] = useState<ResidentStatus | null>(null)
+  const [savingResident, setSavingResident] = useState(false)
+
+  useEffect(() => {
+    void api.getResidentStatus().then(setResident).catch(() => {})
+  }, [])
+
+  const handleUpdateResident = async (patch: { enabled?: boolean; idleUnloadMinutes?: number; keepKrea2?: boolean }) => {
+    setSavingResident(true)
+    try {
+      const next = await api.saveResidentSettings(patch)
+      setResident(next)
+      onToast(next.settings.enabled ? '已开启常驻热缓存配置！' : '已关闭常驻热缓存（每次出完图自动释放全部显存）。')
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSavingResident(false)
+    }
+  }
+
+  const handleUnloadResident = async () => {
+    setSavingResident(true)
+    try {
+      const res = await api.unloadResident()
+      setResident(res.status)
+      onToast(res.unloaded ? '已释放常驻引擎进程与显存！' : '当前没有运行中的常驻进程。')
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSavingResident(false)
+    }
+  }
 
   useEffect(() => {
     if (inventory?.proxy) setProxy(inventory.proxy)
@@ -155,6 +188,78 @@ export const AssetLibrary: React.FC<AssetLibraryProps> = ({ inventory, hardware,
           </div>
         )}
       </div>
+
+      {/* 引擎常驻热缓存（可选配置） */}
+      {resident && (
+        <div className="card">
+          <div className="card-header" style={{ marginBottom: 12 }}>
+            <div>
+              <h2 className="card-title">引擎常驻热缓存（连抽提速 · 可选配置）</h2>
+              <p className="card-sub">
+                由你决定是否保留模型在内存中以跳过重复加载；8 GB 显存下默认关闭，开启后切引擎或闲置会自动释放。
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span className={`badge ${resident.activeEngine ? 'badge-ok' : 'badge-info'}`}>
+                {resident.activeEngine
+                  ? `🔥 ${resident.activeEngine.toUpperCase()} 常驻中 · ${resident.loadedModelLabel || ''}`
+                  : resident.settings.enabled
+                    ? '已开启（首次出图后自动常驻）'
+                    : '未开启（用完即放显存）'}
+              </span>
+              {resident.activeEngine && (
+                <button type="button" className="btn btn-sm btn-danger" disabled={savingResident} onClick={handleUnloadResident}>
+                  立即释放常驻显存
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="row-3" style={{ alignItems: 'center', marginBottom: 12 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                disabled={savingResident || !resident.sdServerAvailable}
+                checked={resident.settings.enabled}
+                onChange={(e) => void handleUpdateResident({ enabled: e.target.checked, keepKrea2: true })}
+              />
+              开启 Krea2 常驻热缓存（sd-server）
+              {!resident.sdServerAvailable && <span className="badge badge-warn">缺 sd-server.exe</span>}
+            </label>
+
+            <div>
+              <div className="field-label">闲置自动释放显存</div>
+              <select
+                className="select"
+                disabled={savingResident}
+                value={resident.settings.idleUnloadMinutes}
+                onChange={(e) => void handleUpdateResident({ idleUnloadMinutes: Number(e.target.value) })}
+              >
+                <option value={3}>闲置 3 分钟自动释放（最省显存）</option>
+                <option value={5}>闲置 5 分钟自动释放（推荐）</option>
+                <option value={10}>闲置 10 分钟自动释放</option>
+                <option value={30}>闲置 30 分钟自动释放</option>
+                <option value={0}>不自动释放（仅切引擎或手动释放）</option>
+              </select>
+            </div>
+
+            <div style={{ fontSize: 12, color: 'var(--text-dim)', lineHeight: 1.55 }}>
+              {resident.activeEngine
+                ? `常驻端口 127.0.0.1:${resident.port} · PID ${resident.pid}`
+                : '提示：如需单次出多张，也可直接在创作台选「连续生成 2–8 张」，无需常驻也能一次加载出多图。'}
+            </div>
+          </div>
+
+          <div className="guide-box" style={{ marginTop: 0 }}>
+            <strong>配置说明（如何取舍）：</strong>
+            <div style={{ marginTop: 4, lineHeight: 1.75 }}>
+              · <strong>关闭（默认）</strong>：每次出完图立刻彻底释放 8 GB 显存，适合同时开游戏、浏览器视频或频繁切换底模。<br />
+              · <strong>开启常驻</strong>：Krea2 纯文生图第 2 张起直接跳过 13 GB 模型重载，连抽速度接近 ComfyUI 热缓存；切换去 Tela / MOSS 前或达到上方闲置时间会自动关停释放显存。<br />
+              · <strong>适用范围</strong>：当前支持 Krea2 文生图常驻（<code>sd-server.exe</code>）；Krea2 参考图、MOSS（v2.4 CLI 暂未提供常驻服务）与 Tela 仍为按次运行。
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 硬件配置档位 */}
       {hardware && (

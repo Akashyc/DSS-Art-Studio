@@ -110,6 +110,8 @@ export interface GenerationRequest {
   steps?: number
   cfg?: number
   seed?: number
+  /** 单次连续生成张数（1–8，默认 1） */
+  batchCount?: number
   frames?: number
   fps?: number
   denoise?: number

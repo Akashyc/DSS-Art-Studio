@@ -9,6 +9,7 @@ import { krea2Adapter } from './engines/krea2.js'
 import { mossAdapter } from './engines/moss.js'
 import { telaAdapter } from './engines/tela.js'
 import type { EngineAdapter, EngineDoctorResult } from './engines/types.js'
+import { residentManager } from './resident.js'
 import { sampleSystemResources } from './resources.js'
 import { allocateVersionDir, saveArtworkMeta, type ArtworkVersion } from './versions.js'
 
@@ -27,6 +28,7 @@ export interface StudioTask {
   logs: string[]
   error?: string
   version?: ArtworkVersion
+  extraVersions?: ArtworkVersion[]
   dryRunOutput?: string
   commandPreview?: string
 }
@@ -133,6 +135,39 @@ class SingleGpuQueue extends EventEmitter {
     const profile = loadActiveHardwareProfile()
     validateGenerationRequest(request, profile)
 
+    const batchCount = Math.max(1, Math.min(8, Math.round(request.batchCount || 1)))
+    const canMultiEnqueue =
+      batchCount > 1 &&
+      request.engine !== 'krea2' &&
+      !request.dryRun &&
+      request.mode !== 'tela-upscale' &&
+      request.mode !== 'tela-video'
+
+    if (canMultiEnqueue) {
+      const baseSeed = request.seed && request.seed > 0 ? request.seed : Math.floor(Math.random() * 2147483000)
+      let firstTask!: StudioTask
+      for (let i = 0; i < batchCount; i++) {
+        const subReq: GenerationRequest = { ...request, seed: baseSeed + i, batchCount: 1 }
+        const id = `task-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`
+        const task: StudioTask = {
+          id,
+          createdAt: new Date().toISOString(),
+          status: 'queued',
+          progress: 0,
+          stage: `排队等待显卡（第 ${i + 1}/${batchCount} 张）...`,
+          request: subReq,
+          hardwareProfileId: profile.id,
+          logs: [`[队列] 已提交 ${request.engine.toUpperCase()} · ${request.mode}（连抽第 ${i + 1}/${batchCount} 张 · seed=${baseSeed + i}）`]
+        }
+        if (i === 0) firstTask = task
+        this.tasks.unshift(task)
+        this.pendingIds.push(id)
+        this.emit('task', task)
+      }
+      void this.pump()
+      return firstTask
+    }
+
     const id = `task-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`
     const task: StudioTask = {
       id,
@@ -140,9 +175,11 @@ class SingleGpuQueue extends EventEmitter {
       status: 'queued',
       progress: 0,
       stage: '排队等待显卡...',
-      request,
+      request: { ...request, batchCount },
       hardwareProfileId: profile.id,
-      logs: [`[队列] 已提交 ${request.engine.toUpperCase()} · ${request.mode}（档位：${profile.name}）`]
+      logs: [
+        `[队列] 已提交 ${request.engine.toUpperCase()} · ${request.mode}${batchCount > 1 ? ` · 单次连续 ${batchCount} 张` : ''}（档位：${profile.name}）`
+      ]
     }
     this.tasks.unshift(task)
     this.pendingIds.push(id)
@@ -191,8 +228,14 @@ class SingleGpuQueue extends EventEmitter {
     const tempDir = path.join(DERIVED_ROOT, `tmp-${task.id}`)
 
     try {
-      // Engine switch cooldown so previous subprocess releases CUDA context cleanly
-      if (this.lastEngine && this.lastEngine !== task.request.engine) {
+      // Unload resident daemon when switching to a different engine so 8 GB VRAM is completely freed
+      const residentState = residentManager.getStatus()
+      if (residentState.activeEngine && residentState.activeEngine !== task.request.engine) {
+        task.logs.push(`[调度] 检测到 ${residentState.activeEngine.toUpperCase()} 常驻进程，正在自动卸载以释放显存给 ${task.request.engine.toUpperCase()}...`)
+        this.emit('task', task)
+        await residentManager.unloadAll(`切换至 ${task.request.engine}`)
+        await new Promise((r) => setTimeout(r, 800))
+      } else if (this.lastEngine && this.lastEngine !== task.request.engine) {
         task.logs.push(`[调度] 从 ${this.lastEngine.toUpperCase()} 切换至 ${task.request.engine.toUpperCase()}，等待显存完全释放...`)
         this.emit('task', task)
         await new Promise((r) => setTimeout(r, 1200))
@@ -261,9 +304,45 @@ class SingleGpuQueue extends EventEmitter {
         }
         saveArtworkMeta(version)
         task.version = version
+        const extraVersions: ArtworkVersion[] = []
+        if (result.extraOutputPaths && result.extraOutputPaths.length > 0) {
+          for (let i = 0; i < result.extraOutputPaths.length; i++) {
+            const extraPath = result.extraOutputPaths[i]
+            if (!fs.existsSync(extraPath)) continue
+            const extraStat = fs.statSync(extraPath)
+            const extraAlloc = allocateVersionDir()
+            const destPath = path.join(extraAlloc.dir, path.basename(extraPath))
+            fs.renameSync(extraPath, destPath)
+            const extraVer: ArtworkVersion = {
+              id: extraAlloc.id,
+              createdAt: new Date().toISOString(),
+              engine: task.request.engine,
+              mode: task.request.mode,
+              mediaType: result.mediaType,
+              filename: path.basename(destPath),
+              relativePath: path.relative(extraAlloc.root, destPath).replace(/\\/g, '/'),
+              fullPath: destPath,
+              sizeBytes: extraStat.size,
+              durationMs: Date.now() - startedMs,
+              prompt: task.request.prompt,
+              params: { ...task.request, batchCount: 1 },
+              sourceVersionId: task.request.sourceVersionId,
+              engineCommand: result.commandPreview
+            }
+            saveArtworkMeta(extraVer)
+            extraVersions.push(extraVer)
+            this.emit('gallery-changed', extraVer)
+          }
+          task.extraVersions = extraVersions
+        }
         task.progress = 100
         task.stage = '生成完成'
-        task.logs.push(`[交付] 已保存作品版本 ${version.id}（${(stat.size / 1024 / 1024).toFixed(2)} MB）。`)
+        const totalSaved = 1 + extraVersions.length
+        task.logs.push(
+          totalSaved > 1
+            ? `[交付] 连续生成 ${totalSaved} 张作品已全部入库（主版本 ${version.id}）。`
+            : `[交付] 已保存作品版本 ${version.id}（${(stat.size / 1024 / 1024).toFixed(2)} MB）。`
+        )
         this.emit('gallery-changed', version)
       }
 

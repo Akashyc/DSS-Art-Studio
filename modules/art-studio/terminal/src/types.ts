@@ -240,8 +240,26 @@ export interface StudioTask {
   logs: string[]
   error?: string
   version?: ArtworkVersion
+  extraVersions?: ArtworkVersion[]
   dryRunOutput?: string
   commandPreview?: string
+}
+
+export interface ResidentSettings {
+  enabled: boolean
+  idleUnloadMinutes: number
+  keepKrea2: boolean
+}
+
+export interface ResidentStatus {
+  settings: ResidentSettings
+  activeEngine: EngineId | null
+  pid: number | null
+  port: number | null
+  loadedModelLabel: string | null
+  startedAt: string | null
+  lastUsedAt: string | null
+  sdServerAvailable: boolean
 }
 
 export interface EngineDoctorResult {

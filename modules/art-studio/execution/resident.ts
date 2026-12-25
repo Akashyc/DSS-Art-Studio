@@ -1,0 +1,305 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { ENGINE_DIRS, SETTINGS_ROOT, type EngineId } from '../config.js'
+import { findEngineBinary } from '../rules/validator.js'
+
+export interface ResidentSettings {
+  /** 是否启用引擎常驻热缓存（由用户自行决定；关闭则每次出完图立即释放全部显存） */
+  enabled: boolean
+  /** 闲置多少分钟后自动卸载常驻进程释放显存；0 表示不自动卸载 */
+  idleUnloadMinutes: number
+  /** Krea2 使用 sd-server.exe 常驻热缓存（纯文生图免重复加载 13 GB 底模） */
+  keepKrea2: boolean
+}
+
+export interface ResidentStatus {
+  settings: ResidentSettings
+  activeEngine: EngineId | null
+  pid: number | null
+  port: number | null
+  loadedModelLabel: string | null
+  startedAt: string | null
+  lastUsedAt: string | null
+  sdServerAvailable: boolean
+}
+
+const DEFAULT_SETTINGS: ResidentSettings = {
+  enabled: false,
+  idleUnloadMinutes: 5,
+  keepKrea2: true
+}
+
+const SETTINGS_FILE = path.join(SETTINGS_ROOT, 'resident-settings.json')
+const SD_SERVER_PORT = Number(process.env.DSS_ART_STUDIO_SD_PORT || 8737)
+
+export function loadResidentSettings(): ResidentSettings {
+  try {
+    if (fs.existsSync(SETTINGS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8')) as Partial<ResidentSettings>
+      return {
+        enabled: Boolean(parsed.enabled),
+        idleUnloadMinutes:
+          typeof parsed.idleUnloadMinutes === 'number' && parsed.idleUnloadMinutes >= 0
+            ? Math.min(120, Math.round(parsed.idleUnloadMinutes))
+            : DEFAULT_SETTINGS.idleUnloadMinutes,
+        keepKrea2: parsed.keepKrea2 !== false
+      }
+    }
+  } catch {
+    // ignore corrupted file
+  }
+  return { ...DEFAULT_SETTINGS }
+}
+
+export function saveResidentSettings(next: Partial<ResidentSettings>): ResidentSettings {
+  const cur = loadResidentSettings()
+  const merged: ResidentSettings = {
+    enabled: next.enabled !== undefined ? Boolean(next.enabled) : cur.enabled,
+    idleUnloadMinutes:
+      typeof next.idleUnloadMinutes === 'number' && next.idleUnloadMinutes >= 0
+        ? Math.min(120, Math.round(next.idleUnloadMinutes))
+        : cur.idleUnloadMinutes,
+    keepKrea2: next.keepKrea2 !== undefined ? Boolean(next.keepKrea2) : cur.keepKrea2
+  }
+  fs.mkdirSync(SETTINGS_ROOT, { recursive: true })
+  fs.writeFileSync(SETTINGS_FILE, JSON.stringify(merged, null, 2), 'utf-8')
+  if (!merged.enabled || !merged.keepKrea2) {
+    void residentManager.unloadAll('用户关闭了常驻热缓存')
+  } else {
+    residentManager.rescheduleIdleTimer()
+  }
+  return merged
+}
+
+export interface Krea2ServerConfig {
+  diffusionPath: string
+  llmPath: string
+  vaePath: string
+  loraDir: string
+  mmprojPath?: string | null
+  offloadToCpu: boolean
+  clipOnCpu: boolean
+  vaeTiling: boolean
+}
+
+class ResidentEngineManager {
+  private child: ChildProcess | null = null
+  private activeEngine: EngineId | null = null
+  private signature = ''
+  private loadedModelLabel: string | null = null
+  private startedAt: string | null = null
+  private lastUsedAt: string | null = null
+  private idleTimer: NodeJS.Timeout | null = null
+
+  constructor() {
+    const cleanup = () => {
+      this.killSync()
+    }
+    process.once('exit', cleanup)
+    process.once('SIGINT', () => {
+      cleanup()
+      process.exit(0)
+    })
+    process.once('SIGTERM', () => {
+      cleanup()
+      process.exit(0)
+    })
+  }
+
+  private killSync() {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = null
+    }
+    if (this.child && !this.child.killed) {
+      try {
+        this.child.kill('SIGTERM')
+      } catch {
+        // ignore
+      }
+    }
+    this.child = null
+    this.activeEngine = null
+    this.signature = ''
+    this.loadedModelLabel = null
+    this.startedAt = null
+    this.lastUsedAt = null
+  }
+
+  getStatus(): ResidentStatus {
+    const settings = loadResidentSettings()
+    const alive = Boolean(this.child && !this.child.killed && this.child.exitCode === null)
+    if (!alive && this.child) {
+      this.killSync()
+    }
+    return {
+      settings,
+      activeEngine: alive ? this.activeEngine : null,
+      pid: alive ? this.child?.pid ?? null : null,
+      port: alive && this.activeEngine === 'krea2' ? SD_SERVER_PORT : null,
+      loadedModelLabel: alive ? this.loadedModelLabel : null,
+      startedAt: alive ? this.startedAt : null,
+      lastUsedAt: alive ? this.lastUsedAt : null,
+      sdServerAvailable: Boolean(findEngineBinary('krea2', 'sd-server.exe'))
+    }
+  }
+
+  rescheduleIdleTimer() {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = null
+    }
+    if (!this.child || this.child.killed) return
+    const { idleUnloadMinutes } = loadResidentSettings()
+    if (idleUnloadMinutes <= 0) return
+    this.idleTimer = setTimeout(() => {
+      void this.unloadAll(`闲置超过 ${idleUnloadMinutes} 分钟，自动释放常驻显存`)
+    }, idleUnloadMinutes * 60 * 1000)
+  }
+
+  async unloadAll(reason = '手动释放显存'): Promise<boolean> {
+    if (!this.child) return false
+    const proc = this.child
+    this.killSync()
+    console.log(`[DSS-Art-Studio] 已卸载常驻引擎进程 (${reason})`)
+    await new Promise<void>((resolve) => {
+      let done = false
+      const finish = () => {
+        if (done) return
+        done = true
+        resolve()
+      }
+      proc.once('close', finish)
+      setTimeout(finish, 1500)
+    })
+    return true
+  }
+
+  async ensureKrea2Server(
+    cfg: Krea2ServerConfig,
+    onLog: (line: string) => void,
+    signal: AbortSignal
+  ): Promise<{ baseUrl: string; reused: boolean }> {
+    const exe = findEngineBinary('krea2', 'sd-server.exe')
+    if (!exe) {
+      throw new Error('未找到 sd-server.exe，无法启用 Krea2 常驻热缓存。')
+    }
+
+    const sig = JSON.stringify([
+      cfg.diffusionPath,
+      cfg.llmPath,
+      cfg.vaePath,
+      cfg.mmprojPath || '',
+      cfg.offloadToCpu,
+      cfg.clipOnCpu,
+      cfg.vaeTiling
+    ])
+
+    const alive = Boolean(this.child && !this.child.killed && this.child.exitCode === null)
+    if (alive && this.activeEngine === 'krea2' && this.signature === sig) {
+      try {
+        const probe = await fetch(`http://127.0.0.1:${SD_SERVER_PORT}/v1/capabilities`, {
+          signal: AbortSignal.timeout(2000)
+        })
+        if (probe.ok) {
+          this.lastUsedAt = new Date().toISOString()
+          this.rescheduleIdleTimer()
+          onLog(`[Krea2 常驻] 命中热缓存（模型已在内存/显存中，跳过 13 GB 模型加载！）`)
+          return { baseUrl: `http://127.0.0.1:${SD_SERVER_PORT}`, reused: true }
+        }
+      } catch {
+        // fall through to restart
+      }
+    }
+
+    if (this.child) {
+      onLog('[Krea2 常驻] 检测到模型配置变化，正在重建常驻服务...')
+      await this.unloadAll('切换模型配置')
+    }
+
+    const args: string[] = [
+      '--listen-ip', '127.0.0.1',
+      '--listen-port', String(SD_SERVER_PORT),
+      '--diffusion-model', cfg.diffusionPath,
+      '--llm', cfg.llmPath,
+      '--vae', cfg.vaePath,
+      '--lora-model-dir', cfg.loraDir
+    ]
+    if (cfg.mmprojPath) args.push('--llm_vision', cfg.mmprojPath)
+    if (cfg.offloadToCpu) args.push('--offload-to-cpu')
+    if (cfg.clipOnCpu) args.push('--clip-on-cpu')
+    if (cfg.vaeTiling) args.push('--vae-tiling')
+
+    onLog(`[Krea2 常驻] 首次冷启动 sd-server.exe（监听 127.0.0.1:${SD_SERVER_PORT}），后续同底模出图将直接复用热缓存...`)
+    const proc = spawn(exe, args, {
+      cwd: path.dirname(exe),
+      env: { ...process.env, PATH: `${path.dirname(exe)};${ENGINE_DIRS.krea2};${process.env.PATH || ''}` },
+      windowsHide: true
+    })
+
+    let earlyExit: number | null = null
+    const stderrTail: string[] = []
+    const capture = (chunk: Buffer) => {
+      for (const line of chunk.toString('utf-8').split(/\r?\n/)) {
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        stderrTail.push(trimmed)
+        if (stderrTail.length > 20) stderrTail.shift()
+      }
+    }
+    proc.stdout.on('data', capture)
+    proc.stderr.on('data', capture)
+    proc.once('close', (code) => {
+      earlyExit = code ?? -1
+      if (this.child === proc) {
+        this.killSync()
+      }
+    })
+
+    this.child = proc
+    this.activeEngine = 'krea2'
+    this.signature = sig
+    this.loadedModelLabel = path.basename(cfg.diffusionPath)
+    this.startedAt = new Date().toISOString()
+    this.lastUsedAt = this.startedAt
+
+    // Wait up to 90s for sd-server HTTP ready
+    const deadline = Date.now() + 90_000
+    while (Date.now() < deadline) {
+      if (signal.aborted) {
+        await this.unloadAll('任务取消')
+        throw new Error('任务已取消')
+      }
+      if (earlyExit !== null) {
+        throw new Error(`sd-server.exe 启动失败（退出码 ${earlyExit}）：${stderrTail.slice(-3).join(' | ')}`)
+      }
+      try {
+        const res = await fetch(`http://127.0.0.1:${SD_SERVER_PORT}/v1/capabilities`, {
+          signal: AbortSignal.timeout(1500)
+        })
+        if (res.ok) {
+          this.lastUsedAt = new Date().toISOString()
+          this.rescheduleIdleTimer()
+          onLog(`[Krea2 常驻] sd-server.exe 就绪！`)
+          return { baseUrl: `http://127.0.0.1:${SD_SERVER_PORT}`, reused: false }
+        }
+      } catch {
+        // still booting
+      }
+      await new Promise((r) => setTimeout(r, 500))
+    }
+
+    await this.unloadAll('启动超时')
+    throw new Error('sd-server.exe 启动超时（90s），已自动回退到单次 CLI 模式。')
+  }
+
+  touchUsed() {
+    if (this.child && !this.child.killed) {
+      this.lastUsedAt = new Date().toISOString()
+      this.rescheduleIdleTimer()
+    }
+  }
+}
+
+export const residentManager = new ResidentEngineManager()

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { ENGINE_DIRS, MODEL_DIRS } from '../../config.js'
 import { assertDataFile, assertEngineBinary, assertModelFile, findEngineBinary } from '../../rules/validator.js'
+import { loadResidentSettings, residentManager } from '../resident.js'
 import type { EngineAdapter, EngineDoctorResult, EngineRunContext, EngineRunResult } from './types.js'
 
 const execFileAsync = promisify(execFile)
@@ -88,7 +89,8 @@ export const krea2Adapter: EngineAdapter = {
 
     const llmPath = assertModelFile('krea2', 'text_encoders', textEncoderFile)
 
-    const outputFile = path.join(outputDir, 'output.png')
+    const batchCount = Math.max(1, Math.min(8, Math.round(request.batchCount || 1)))
+    const outputFile = path.join(outputDir, batchCount > 1 ? 'output_%03d.png' : 'output.png')
     const width = request.width ?? profile.krea2.defaultWidth
     const height = request.height ?? profile.krea2.defaultHeight
     const steps = request.steps ?? 8
@@ -106,6 +108,84 @@ export const krea2Adapter: EngineAdapter = {
       }
     }
 
+    // Resident warm-cache path via sd-server.exe (txt2img only; auto-falls back to sd-cli on any error)
+    const residentCfg = loadResidentSettings()
+    if (
+      !request.dryRun &&
+      !hasRefs &&
+      residentCfg.enabled &&
+      residentCfg.keepKrea2 &&
+      findEngineBinary('krea2', 'sd-server.exe')
+    ) {
+      try {
+        const { baseUrl } = await residentManager.ensureKrea2Server(
+          {
+            diffusionPath,
+            llmPath,
+            vaePath,
+            loraDir: path.join(MODEL_DIRS.krea2, 'loras'),
+            mmprojPath: resolvedMmprojPath,
+            offloadToCpu: profile.krea2.offloadToCpu,
+            clipOnCpu: profile.krea2.clipOnCpu,
+            vaeTiling: profile.krea2.vaeTiling
+          },
+          onLog,
+          signal
+        )
+        const extraArgs: Record<string, unknown> = {
+          sample_steps: steps,
+          cfg_scale: cfg,
+          seed
+        }
+        if (request.negativePrompt?.trim()) {
+          extraArgs.negative_prompt = request.negativePrompt.trim()
+        }
+        const serverPrompt = `${promptText} <sd_cpp_extra_args>${JSON.stringify(extraArgs)}</sd_cpp_extra_args>`
+        const cmdPreview = `sd-server.exe (常驻热缓存) POST /v1/images/generations size=${width}x${height} n=${batchCount} steps=${steps} seed=${seed}`
+        onLog(`[Krea2 常驻] 开始推理采样（${width}×${height} · ${steps} 步 · 连续 ${batchCount} 张 · seed=${seed}）...`)
+
+        const resp = await fetch(`${baseUrl}/v1/images/generations`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: serverPrompt,
+            n: batchCount,
+            size: `${width}x${height}`,
+            output_format: 'png'
+          }),
+          signal
+        })
+        if (!resp.ok) {
+          const errText = await resp.text().catch(() => '')
+          throw new Error(`HTTP ${resp.status} ${errText.slice(0, 160)}`)
+        }
+        const json = (await resp.json()) as { data?: Array<{ b64_json?: string }> }
+        const items = (json.data || []).filter((d) => d.b64_json)
+        if (items.length === 0) {
+          throw new Error('sd-server 未返回有效图像数据')
+        }
+        const savedPaths: string[] = []
+        for (let i = 0; i < items.length; i++) {
+          const fname = items.length === 1 ? 'output.png' : `output_${String(i + 1).padStart(3, '0')}.png`
+          const outPath = path.join(outputDir, fname)
+          fs.writeFileSync(outPath, Buffer.from(items[i].b64_json!, 'base64'))
+          savedPaths.push(outPath)
+        }
+        residentManager.touchUsed()
+        onLog(`[Krea2 常驻] 生成完成，共输出 ${savedPaths.length} 张图像（模型继续保留热缓存）。`)
+        return {
+          outputPath: savedPaths[0],
+          extraOutputPaths: savedPaths.slice(1),
+          mediaType: 'image',
+          commandPreview: cmdPreview
+        }
+      } catch (err) {
+        if (signal.aborted) throw new Error('任务已取消')
+        onLog(`[Krea2 常驻] 常驻通道异常（${err instanceof Error ? err.message : String(err)}），自动回退到单次 sd-cli.exe 执行...`)
+        await residentManager.unloadAll('常驻调用异常回退')
+      }
+    }
+
     const args: string[] = [
       '--diffusion-model', diffusionPath,
       '--llm', llmPath,
@@ -119,6 +199,9 @@ export const krea2Adapter: EngineAdapter = {
       '-s', String(seed),
       '-o', outputFile
     ]
+    if (batchCount > 1) {
+      args.push('-b', String(batchCount))
+    }
 
     if (request.negativePrompt?.trim()) {
       args.push('-n', request.negativePrompt.trim())
@@ -179,9 +262,19 @@ export const krea2Adapter: EngineAdapter = {
     if (code !== 0) {
       throw new Error(`Krea2 (sd-cli) 执行失败，退出码 ${code}`)
     }
-    if (!fs.existsSync(outputFile)) {
+    const produced = fs
+      .readdirSync(outputDir)
+      .filter((f) => /^output.*\.png$/i.test(f))
+      .sort()
+      .map((f) => path.join(outputDir, f))
+    if (produced.length === 0) {
       throw new Error(`Krea2 未生成输出文件：${outputFile}`)
     }
-    return { outputPath: outputFile, mediaType: 'image', commandPreview }
+    return {
+      outputPath: produced[0],
+      extraOutputPaths: produced.slice(1),
+      mediaType: 'image',
+      commandPreview
+    }
   }
 }

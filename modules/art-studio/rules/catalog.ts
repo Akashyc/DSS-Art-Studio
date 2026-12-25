@@ -215,13 +215,13 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     id: 'krea2-qwen3vl-mmproj',
     engine: 'krea2',
     kind: 'mmproj',
-    name: 'Qwen3-VL 4B 视觉投影 (mmproj Q8_0)',
+    name: 'Qwen3-VL 4B 视觉投影 (mmproj Q8_0 · 参考图轻量化推荐)',
     version: 'Q8_0',
     license: 'Apache-2.0',
     licenseUrl: 'https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF',
-    description: '搭配 Qwen3-VL 4B GGUF 使用参考图模式时所需的可选视觉投影文件（若已装 FP8 编码器则会自动使用 FP8 无需此文件）。',
+    description: '仅 450 MB！搭配 Qwen3-VL 4B Q4 GGUF 跑参考图模式时可免切回 5.2 GB FP8 编码器，加载更快、更省内存。',
     vramHint: '约 450 MB',
-    recommended: false,
+    recommended: true,
     files: [
       {
         id: 'qwen3vl-4b-mmproj-q8',

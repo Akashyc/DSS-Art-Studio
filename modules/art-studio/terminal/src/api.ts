@@ -74,6 +74,16 @@ export const api = {
     ),
   openCredentialManager: () =>
     requestJson<{ ok: boolean }>('/api/settings/civitai-auth/open-manager', { method: 'POST' }),
+  getResidentStatus: () => requestJson<import('./types').ResidentStatus>('/api/settings/resident'),
+  saveResidentSettings: (settings: { enabled?: boolean; idleUnloadMinutes?: number; keepKrea2?: boolean }) =>
+    requestJson<import('./types').ResidentStatus>('/api/settings/resident', {
+      method: 'POST',
+      body: JSON.stringify(settings)
+    }),
+  unloadResident: () =>
+    requestJson<{ unloaded: boolean; status: import('./types').ResidentStatus }>('/api/settings/resident/unload', {
+      method: 'POST'
+    }),
   uploadInput: (dataUrl: string, kind: 'input' | 'mask' = 'input') =>
     requestJson<{ filename: string; fullPath: string; url: string; sizeBytes: number }>('/api/inputs/upload', {
       method: 'POST',

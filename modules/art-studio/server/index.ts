@@ -37,6 +37,7 @@ import {
   type StudioRecipe
 } from '../execution/recipes.js'
 import { taskQueue } from '../execution/queue.js'
+import { loadResidentSettings, residentManager, saveResidentSettings } from '../execution/resident.js'
 import { sampleSystemResources } from '../execution/resources.js'
 import {
   deleteArtworkVersion,
@@ -257,6 +258,20 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/settings/civitai-auth/open-manager') {
       spawn('control.exe', ['/name', 'Microsoft.CredentialManager'], { detached: true, stdio: 'ignore' }).unref()
       return sendJson(res, 200, { ok: true })
+    }
+
+    // Resident warm-cache settings & status
+    if (req.method === 'GET' && pathname === '/api/settings/resident') {
+      return sendJson(res, 200, residentManager.getStatus())
+    }
+    if (req.method === 'POST' && pathname === '/api/settings/resident') {
+      const body = await readJsonBody<{ enabled?: boolean; idleUnloadMinutes?: number; keepKrea2?: boolean }>(req)
+      saveResidentSettings(body)
+      return sendJson(res, 200, residentManager.getStatus())
+    }
+    if (req.method === 'POST' && pathname === '/api/settings/resident/unload') {
+      const unloaded = await residentManager.unloadAll('用户手动释放常驻显存')
+      return sendJson(res, 200, { unloaded, status: residentManager.getStatus() })
     }
 
     // Engine doctor

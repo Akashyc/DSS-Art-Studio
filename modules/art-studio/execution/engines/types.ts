@@ -13,6 +13,8 @@ export interface EngineRunContext {
 
 export interface EngineRunResult {
   outputPath: string
+  /** 批量出图（batchCount > 1）时除主图外的其余成品路径 */
+  extraOutputPaths?: string[]
   mediaType: 'image' | 'video'
   commandPreview: string
   dryRunOnly?: boolean

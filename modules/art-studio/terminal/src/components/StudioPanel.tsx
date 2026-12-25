@@ -113,6 +113,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   const [steps, setSteps] = useState(4)
   const [cfg, setCfg] = useState(1.0)
   const [seed, setSeed] = useState(0)
+  const [batchCount, setBatchCount] = useState(1)
   const [frames, setFrames] = useState(73)
   const [denoise, setDenoise] = useState(0.75)
   const [audioMode, setAudioMode] = useState<'off' | 'sync' | 'keep'>('off')
@@ -564,6 +565,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
         steps,
         cfg,
         seed,
+        batchCount: mode !== 'tela-upscale' && mode !== 'tela-video' ? batchCount : 1,
         frames,
         denoise,
         audioMode,
@@ -795,6 +797,39 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   <input className="input" type="number" min={0} value={seed} onChange={(e) => setSeed(Number(e.target.value))} />
                 </div>
               </div>
+              {mode !== 'tela-video' && (
+                <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-dim)' }}>连续出图张数（1–8）：</span>
+                    <div className="size-chips">
+                      {[1, 2, 4, 8].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          className={`size-chip ${batchCount === n ? 'active' : ''}`}
+                          onClick={() => setBatchCount(n)}
+                        >
+                          {n} 张
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      className="input"
+                      style={{ width: 68, padding: '5px 8px' }}
+                      type="number"
+                      min={1}
+                      max={8}
+                      value={batchCount}
+                      onChange={(e) => setBatchCount(Math.max(1, Math.min(8, Number(e.target.value) || 1)))}
+                    />
+                  </div>
+                  <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    {engine === 'krea2'
+                      ? 'Krea2 单次加载底模连续出多张，均摊耗时更低'
+                      : '自动递增种子连续排队出图并全部入库'}
+                  </span>
+                </div>
+              )}
             </div>
           )}
 
@@ -1349,6 +1384,26 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                             src={`/files/outputs/${t.version.relativePath}`}
                             controls
                           />
+                        )}
+                        {t.extraVersions && t.extraVersions.length > 0 && (
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6, marginTop: 6 }}>
+                            {t.extraVersions.map((ev, i) => (
+                              <img
+                                key={ev.id}
+                                src={`/files/outputs/${ev.relativePath}`}
+                                alt={`连抽第 ${i + 2} 张`}
+                                style={{ width: '100%', aspectRatio: '3 / 4', objectFit: 'cover', borderRadius: 6, cursor: 'pointer', border: '1px solid var(--border)' }}
+                                onClick={() =>
+                                  onPreviewImage({
+                                    url: `/files/outputs/${ev.relativePath}`,
+                                    title: `${ev.engine.toUpperCase()} · ${ev.id}（第 ${i + 2} 张）`,
+                                    prompt: ev.prompt,
+                                    downloadName: ev.filename
+                                  })
+                                }
+                              />
+                            ))}
+                          </div>
                         )}
                       </div>
                     )}

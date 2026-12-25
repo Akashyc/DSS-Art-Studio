@@ -63,6 +63,17 @@ export const api = {
       body: JSON.stringify({ outputDir })
     }),
   openOutputDir: () => requestJson<{ ok: boolean; outputDir: string }>('/api/settings/output-dir/open', { method: 'POST' }),
+  getCivitaiAuth: () =>
+    requestJson<{ configured: boolean; source: 'env' | 'windows-credential' | 'none'; targetName: string }>(
+      '/api/settings/civitai-auth'
+    ),
+  refreshCivitaiAuth: () =>
+    requestJson<{ configured: boolean; source: 'env' | 'windows-credential' | 'none'; targetName: string }>(
+      '/api/settings/civitai-auth/refresh',
+      { method: 'POST' }
+    ),
+  openCredentialManager: () =>
+    requestJson<{ ok: boolean }>('/api/settings/civitai-auth/open-manager', { method: 'POST' }),
   uploadInput: (dataUrl: string, kind: 'input' | 'mask' = 'input') =>
     requestJson<{ filename: string; fullPath: string; url: string; sizeBytes: number }>('/api/inputs/upload', {
       method: 'POST',

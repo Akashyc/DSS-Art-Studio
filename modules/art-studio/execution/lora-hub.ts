@@ -7,6 +7,7 @@ import tls from 'node:tls'
 import { MODEL_DIRS, type EngineId } from '../config.js'
 import { CURATED_ONLINE_LORAS, type CuratedOnlineLora } from '../rules/catalog.js'
 import { assertInsideRoot } from '../rules/validator.js'
+import { getCivitaiApiKey } from './credentials.js'
 import { loadProxySettings, resolveDownloadUrl } from './downloader.js'
 
 export interface OnlineLoraItem {
@@ -59,8 +60,19 @@ function openGetStream(
         res.resume()
         if (redirectsLeft <= 0) return reject(new Error('重定向次数过多'))
         const nextUrl = new URL(res.headers.location, targetUrl).toString()
-        openGetStream(nextUrl, headers, proxyUrl, signal, redirectsLeft - 1).then(resolve, reject)
+        // Strip Authorization header when redirecting to external CDN/S3 hosts so presigned URLs don't reject it
+        const nextHost = new URL(nextUrl).hostname.toLowerCase()
+        const nextHeaders = { ...headers }
+        if (nextHost !== url.hostname.toLowerCase()) {
+          delete nextHeaders.Authorization
+          delete nextHeaders.authorization
+        }
+        openGetStream(nextUrl, nextHeaders, proxyUrl, signal, redirectsLeft - 1).then(resolve, reject)
         return
+      }
+      if (code === 401 && url.hostname.toLowerCase().includes('civitai.com')) {
+        res.resume()
+        return reject(new Error('HTTP 401：该模型需 Civitai 登录鉴权，请在 Windows 凭据管理器添加「DSS-Art-Studio-Civitai」或设置环境变量 CIVITAI_API_KEY'))
       }
       if (code >= 400) {
         res.resume()
@@ -147,10 +159,15 @@ function openGetStream(
 async function fetchJsonWithProxy<T>(targetUrl: string): Promise<T> {
   const { proxy, useHfMirror } = loadProxySettings()
   const finalUrl = resolveDownloadUrl(targetUrl, useHfMirror)
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  if (new URL(finalUrl).hostname.toLowerCase().includes('civitai.com')) {
+    const key = getCivitaiApiKey()
+    if (key) headers.Authorization = `Bearer ${key}`
+  }
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 15000)
   try {
-    const res = await openGetStream(finalUrl, { Accept: 'application/json' }, proxy, controller.signal)
+    const res = await openGetStream(finalUrl, headers, proxy, controller.signal)
     const chunks: Buffer[] = []
     for await (const c of res) chunks.push(c as Buffer)
     return JSON.parse(Buffer.concat(chunks).toString('utf-8')) as T
@@ -430,6 +447,10 @@ class LoraDownloadManager extends EventEmitter {
       const url = resolveDownloadUrl(rawUrl, useHfMirror)
       const existingBytes = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0
       const headers: Record<string, string> = existingBytes > 0 ? { Range: `bytes=${existingBytes}-` } : {}
+      if (new URL(url).hostname.toLowerCase().includes('civitai.com')) {
+        const key = getCivitaiApiKey()
+        if (key) headers.Authorization = `Bearer ${key}`
+      }
 
       const res = await openGetStream(url, headers, proxy, signal)
       const isPartial = res.statusCode === 206

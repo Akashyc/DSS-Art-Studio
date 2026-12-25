@@ -15,6 +15,7 @@ import {
   type EngineId
 } from '../config.js'
 import { getFullAssetInventory } from '../execution/assets.js'
+import { getCivitaiAuthStatus, refreshCivitaiApiKey } from '../execution/credentials.js'
 import {
   downloadManager,
   loadProxySettings,
@@ -244,6 +245,18 @@ const server = http.createServer(async (req, res) => {
       fs.mkdirSync(dir, { recursive: true })
       spawn('explorer.exe', [dir], { detached: true, stdio: 'ignore' }).unref()
       return sendJson(res, 200, { ok: true, outputDir: dir })
+    }
+
+    // Civitai credential status (read-only status; never exposes secret value)
+    if (req.method === 'GET' && pathname === '/api/settings/civitai-auth') {
+      return sendJson(res, 200, getCivitaiAuthStatus())
+    }
+    if (req.method === 'POST' && pathname === '/api/settings/civitai-auth/refresh') {
+      return sendJson(res, 200, refreshCivitaiApiKey())
+    }
+    if (req.method === 'POST' && pathname === '/api/settings/civitai-auth/open-manager') {
+      spawn('control.exe', ['/name', 'Microsoft.CredentialManager'], { detached: true, stdio: 'ignore' }).unref()
+      return sendJson(res, 200, { ok: true })
     }
 
     // Engine doctor

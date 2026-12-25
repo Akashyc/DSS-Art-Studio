@@ -61,6 +61,12 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
   const [selectedFiles, setSelectedFiles] = useState<string[]>([])
   const [moveTargetCat, setMoveTargetCat] = useState('画风')
   const [batchBusy, setBatchBusy] = useState(false)
+  const [civitaiAuth, setCivitaiAuth] = useState<{ configured: boolean; source: string; targetName: string } | null>(null)
+  const [authHelpOpen, setAuthHelpOpen] = useState(false)
+
+  useEffect(() => {
+    void api.getCivitaiAuth().then(setCivitaiAuth).catch(() => {})
+  }, [])
 
   const handleImportFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList)
@@ -329,6 +335,14 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
               />
               <button type="button" className="btn btn-primary" disabled={searchingOnline} onClick={() => void handleOnlineSearch(false)}>
                 {searchingOnline ? '加载中...' : '搜索 / 刷新'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                title="查看或刷新本机 Civitai API Key 鉴权状态"
+                onClick={() => setAuthHelpOpen(true)}
+              >
+                {civitaiAuth?.configured ? '🔑 Civitai 已鉴权' : '🔑 配置 Civitai Key'}
               </button>
             </div>
           )}
@@ -618,7 +632,16 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                             </div>
                           </div>
                         )}
-                        {job?.error && <div style={{ fontSize: 12, color: 'var(--err)' }}>{job.error}</div>}
+                        {job?.error && (
+                          <div style={{ fontSize: 12, color: 'var(--err)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span>{job.error}</span>
+                            {job.error.includes('401') && (
+                              <button type="button" className="btn btn-sm" onClick={() => setAuthHelpOpen(true)}>
+                                去配置 Key
+                              </button>
+                            )}
+                          </div>
+                        )}
                         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 'auto', paddingTop: 6 }}>
                           {!item.installed && job?.status !== 'downloading' && (
                             <button type="button" className="btn btn-sm btn-primary" onClick={() => startOnlineDownload(item)}>
@@ -770,6 +793,92 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {authHelpOpen && (
+        <div className="modal-backdrop" onClick={() => setAuthHelpOpen(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header" style={{ marginBottom: 12 }}>
+              <div>
+                <h3 className="card-title">Civitai 本机鉴权状态（防 401）</h3>
+                <p className="card-sub">密钥仅在系统级存储并由本机后端直读，网页与配置文件绝不保存明文。</p>
+              </div>
+              <button type="button" className="btn btn-sm" onClick={() => setAuthHelpOpen(false)}>
+                关闭
+              </button>
+            </div>
+
+            <div style={{ marginBottom: 12 }}>
+              当前状态：{' '}
+              <span className={`badge ${civitaiAuth?.configured ? 'badge-ok' : 'badge-warn'}`}>
+                {civitaiAuth?.configured
+                  ? `已启用（来源：${civitaiAuth.source === 'env' ? '环境变量 CIVITAI_API_KEY' : 'Windows 凭据管理器'}）`
+                  : '未配置（当前为匿名模式，部分模型下载会返回 HTTP 401）'}
+              </span>
+            </div>
+
+            <div className="guide-box" style={{ marginTop: 0 }}>
+              <div style={{ fontWeight: 700, marginBottom: 8 }}>3 步完成配置（只需一次，无需重启服务）：</div>
+              <div style={{ lineHeight: 1.85 }}>
+                <strong>第 1 步：</strong>打开{' '}
+                <a href="https://civitai.com/user/account" target="_blank" rel="noreferrer">
+                  Civitai 账号设置 ↗
+                </a>
+                ，滑到底部 <strong>API Keys</strong> 点 <code>+ Add API key</code> 复制生成的 Key。<br />
+                <strong>第 2 步：</strong>点下方「打开 Windows 凭据管理器」→ 切到 <strong>Windows 凭据</strong> → 点 <strong>添加普通凭据</strong>：<br />
+                &nbsp;&nbsp;&nbsp;· Internet 或网络地址：
+                <span className="mono">{civitaiAuth?.targetName || 'DSS-Art-Studio-Civitai'}</span>{' '}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ padding: '1px 6px' }}
+                  onClick={async () => {
+                    const name = civitaiAuth?.targetName || 'DSS-Art-Studio-Civitai'
+                    await navigator.clipboard.writeText(name)
+                    onToast(`已复制凭据名：${name}`)
+                  }}
+                >
+                  复制
+                </button>
+                <br />
+                &nbsp;&nbsp;&nbsp;· 用户名：<span className="mono">Civitai</span><br />
+                &nbsp;&nbsp;&nbsp;· 密码：粘贴刚复制的 Civitai API Key → 点确定保存。<br />
+                <strong>第 3 步：</strong>回到这里点下方 <strong>「重新检测本机凭据」</strong> 即刻生效！（也可改用系统环境变量 <span className="mono">CIVITAI_API_KEY</span>）
+              </div>
+            </div>
+
+            <div className="actions-bar">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={async () => {
+                  try {
+                    await api.openCredentialManager()
+                  } catch (e) {
+                    onToast(e instanceof Error ? e.message : String(e))
+                  }
+                }}
+              >
+                打开 Windows 凭据管理器
+              </button>
+              <a className="btn btn-sm" href="https://civitai.com/user/account" target="_blank" rel="noreferrer">
+                获取 Civitai API Key ↗
+              </a>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={async () => {
+                  const st = await api.refreshCivitaiAuth()
+                  setCivitaiAuth(st)
+                  onToast(st.configured ? '已检测到 Civitai API Key，立即生效！' : '尚未检测到凭据，请核对名称 DSS-Art-Studio-Civitai。')
+                  if (st.configured) void handleOnlineSearch(false)
+                }}
+              >
+                重新检测本机凭据
+              </button>
+            </div>
           </div>
         </div>
       )}

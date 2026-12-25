@@ -1,0 +1,154 @@
+import { execFile, spawn } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import { ENGINE_DIRS, MODEL_DIRS } from '../../config.js'
+import { assertDataFile, assertEngineBinary, assertModelFile, findEngineBinary } from '../../rules/validator.js'
+import type { EngineAdapter, EngineDoctorResult, EngineRunContext, EngineRunResult } from './types.js'
+
+const execFileAsync = promisify(execFile)
+
+export const krea2Adapter: EngineAdapter = {
+  async doctor(): Promise<EngineDoctorResult> {
+    const exe = findEngineBinary('krea2', 'sd-cli.exe')
+    if (!exe) {
+      const expected = path.join(ENGINE_DIRS.krea2, 'sd-cli.exe')
+      return {
+        engine: 'krea2',
+        ok: false,
+        binaryPath: expected,
+        summary: '未安装 sd-cli.exe',
+        details: `缺少 ${expected}，请前往「引擎与模型中心」一键下载或手动放入 stable-diffusion.cpp CUDA 版。`
+      }
+    }
+    try {
+      const { stdout, stderr } = await execFileAsync(exe, ['--help'], { timeout: 10000, windowsHide: true })
+      const preview = [stdout, stderr].filter(Boolean).join('\n').split(/\r?\n/).slice(0, 8).join('\n')
+      return {
+        engine: 'krea2',
+        ok: true,
+        binaryPath: exe,
+        summary: 'stable-diffusion.cpp (sd-cli.exe) 就绪',
+        details: preview
+      }
+    } catch (err) {
+      const e = err as { message?: string }
+      return {
+        engine: 'krea2',
+        ok: false,
+        binaryPath: exe,
+        summary: 'sd-cli.exe 启动异常',
+        details: e.message || '无法执行 sd-cli.exe'
+      }
+    }
+  },
+
+  async run(ctx: EngineRunContext): Promise<EngineRunResult> {
+    const exe = assertEngineBinary('krea2', 'sd-cli.exe')
+    const { request, profile, outputDir, signal, onLog } = ctx
+    fs.mkdirSync(outputDir, { recursive: true })
+
+    const diffusionFile = request.diffusionFile || 'krea2_turbo_int8_convrot.safetensors'
+    const textEncoderFile = request.textEncoderFile || 'Qwen3VL-4B-Instruct-Q4_K_M.gguf'
+    const vaeFile = request.vaeFile || 'wan_2.1_vae.safetensors'
+
+    const diffusionPath = assertModelFile('krea2', 'diffusion_models', diffusionFile)
+    const llmPath = assertModelFile('krea2', 'text_encoders', textEncoderFile)
+    const vaePath = assertModelFile('krea2', 'vae', vaeFile)
+
+    const outputFile = path.join(outputDir, 'output.png')
+    const width = request.width ?? profile.krea2.defaultWidth
+    const height = request.height ?? profile.krea2.defaultHeight
+    const steps = request.steps ?? 8
+    const cfg = request.cfg ?? 1.0
+    const seed = request.seed && request.seed > 0 ? request.seed : Math.floor(Math.random() * 2147483647)
+
+    let promptText = request.prompt.trim()
+    if (request.loras && request.loras.length > 0) {
+      for (const lora of request.loras) {
+        assertModelFile('krea2', 'loras', lora.file)
+        const stem = path.basename(lora.file, path.extname(lora.file))
+        promptText += ` <lora:${stem}:${lora.strength}>`
+      }
+    }
+
+    const args: string[] = [
+      '--diffusion-model', diffusionPath,
+      '--llm', llmPath,
+      '--vae', vaePath,
+      '--lora-model-dir', path.join(MODEL_DIRS.krea2, 'loras'),
+      '-p', promptText,
+      '-W', String(width),
+      '-H', String(height),
+      '--steps', String(steps),
+      '--cfg-scale', String(cfg),
+      '-s', String(seed),
+      '-o', outputFile
+    ]
+
+    if (request.negativePrompt?.trim()) {
+      args.push('-n', request.negativePrompt.trim())
+    }
+    if (request.mmprojFile) {
+      const mmprojPath = assertModelFile('krea2', 'mmproj', request.mmprojFile)
+      args.push('--llm_vision', mmprojPath)
+    }
+    if (request.refPaths && request.refPaths.length > 0) {
+      for (const ref of request.refPaths) {
+        args.push('-r', assertDataFile(ref, '参考图片'))
+      }
+    }
+    if (profile.krea2.offloadToCpu) args.push('--offload-to-cpu')
+    if (profile.krea2.clipOnCpu) args.push('--clip-on-cpu')
+    if (profile.krea2.vaeTiling) args.push('--vae-tiling')
+
+    const commandPreview = `sd-cli.exe ${args.map((a) => (a.includes(' ') ? `"${a}"` : a)).join(' ')}`
+    onLog(`[Krea2] 执行命令: ${commandPreview}`)
+
+    if (request.dryRun) {
+      return {
+        outputPath: '',
+        mediaType: 'image',
+        commandPreview,
+        dryRunOnly: true,
+        stdoutSummary: 'Krea2 参数与模型文件校验通过（dry-run）。'
+      }
+    }
+
+    const code = await new Promise<number>((resolve, reject) => {
+      const child = spawn(exe, args, {
+        cwd: ENGINE_DIRS.krea2,
+        env: { ...process.env, PATH: `${ENGINE_DIRS.krea2};${process.env.PATH || ''}` },
+        windowsHide: true
+      })
+      const push = (chunk: Buffer) => {
+        for (const line of chunk.toString('utf-8').split(/\r?\n/)) {
+          if (line.trim()) onLog(line.trim())
+        }
+      }
+      child.stdout.on('data', push)
+      child.stderr.on('data', push)
+      const onAbort = () => {
+        child.kill('SIGTERM')
+        reject(new Error('任务已取消'))
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      child.on('error', (err) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      })
+      child.on('close', (exitCode) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(exitCode ?? -1)
+      })
+    })
+
+    if (code !== 0) {
+      throw new Error(`Krea2 (sd-cli) 执行失败，退出码 ${code}`)
+    }
+    if (!fs.existsSync(outputFile)) {
+      throw new Error(`Krea2 未生成输出文件：${outputFile}`)
+    }
+    return { outputPath: outputFile, mediaType: 'image', commandPreview }
+  }
+}

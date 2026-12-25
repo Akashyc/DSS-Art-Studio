@@ -1,0 +1,294 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+import {
+  DATA_ROOT,
+  INPUTS_ROOT,
+  OUTPUTS_ROOT,
+  SERVER_HOST,
+  SERVER_PORT,
+  WEB_DIST_ROOT
+} from '../config.js'
+import { getFullAssetInventory } from '../execution/assets.js'
+import {
+  downloadManager,
+  loadProxySettings,
+  saveProxySettings,
+  testDownloadConnection
+} from '../execution/downloader.js'
+import { taskQueue } from '../execution/queue.js'
+import { sampleSystemResources } from '../execution/resources.js'
+import { deleteArtworkVersion, listArtworkVersions } from '../execution/versions.js'
+import {
+  HARDWARE_PROFILES,
+  loadActiveHardwareProfile,
+  saveActiveHardwareProfile,
+  type HardwareProfileId
+} from '../rules/hardware.js'
+import { assertInsideRoot, type GenerationRequest } from '../rules/validator.js'
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.json': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2'
+}
+
+function sendJson(res: http.ServerResponse, status: number, data: unknown) {
+  const body = JSON.stringify(data)
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
+  })
+  res.end(body)
+}
+
+async function readJsonBody<T = Record<string, unknown>>(req: http.IncomingMessage, maxBytes = 25 * 1024 * 1024): Promise<T> {
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of req) {
+    const buf = chunk as Buffer
+    total += buf.length
+    if (total > maxBytes) throw new Error('请求体过大（超过 25 MB 限制）。')
+    chunks.push(buf)
+  }
+  const raw = Buffer.concat(chunks).toString('utf-8').trim()
+  return (raw ? JSON.parse(raw) : {}) as T
+}
+
+function serveFile(res: http.ServerResponse, filePath: string, req: http.IncomingMessage) {
+  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+    res.writeHead(404)
+    res.end('Not Found')
+    return
+  }
+  const stat = fs.statSync(filePath)
+  const ext = path.extname(filePath).toLowerCase()
+  const contentType = MIME[ext] || 'application/octet-stream'
+
+  const range = req.headers.range
+  if (range) {
+    const match = /bytes=(\d+)-(\d*)/.exec(range)
+    if (match) {
+      const start = Number(match[1])
+      const end = match[2] ? Number(match[2]) : stat.size - 1
+      res.writeHead(206, {
+        'Content-Type': contentType,
+        'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': String(end - start + 1)
+      })
+      fs.createReadStream(filePath, { start, end }).pipe(res)
+      return
+    }
+  }
+
+  res.writeHead(200, {
+    'Content-Type': contentType,
+    'Content-Length': String(stat.size),
+    'Accept-Ranges': 'bytes'
+  })
+  fs.createReadStream(filePath).pipe(res)
+}
+
+const sseClients = new Set<http.ServerResponse>()
+
+function broadcast(event: string, payload: unknown) {
+  const data = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`
+  for (const client of sseClients) {
+    try {
+      client.write(data)
+    } catch {
+      sseClients.delete(client)
+    }
+  }
+}
+
+downloadManager.on('update', (state) => broadcast('download', state))
+downloadManager.on('inventory-changed', () => broadcast('inventory', getFullAssetInventory()))
+taskQueue.on('task', (task) => broadcast('task', task))
+taskQueue.on('gallery-changed', (version) => broadcast('gallery', version))
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url || '/', `http://${SERVER_HOST}:${SERVER_PORT}`)
+    const pathname = decodeURIComponent(url.pathname)
+
+    // SSE live stream
+    if (req.method === 'GET' && pathname === '/api/events') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive'
+      })
+      res.write('event: connected\ndata: {"ok":true}\n\n')
+      sseClients.add(res)
+      req.on('close', () => sseClients.delete(res))
+      return
+    }
+
+    // State & Resources
+    if (req.method === 'GET' && pathname === '/api/health') {
+      return sendJson(res, 200, { ok: true, service: 'dss-art-studio-demo', version: '0.1.0-demo' })
+    }
+    if (req.method === 'GET' && pathname === '/api/resources') {
+      return sendJson(res, 200, await sampleSystemResources())
+    }
+    if (req.method === 'GET' && pathname === '/api/hardware') {
+      return sendJson(res, 200, {
+        active: loadActiveHardwareProfile(),
+        profiles: HARDWARE_PROFILES
+      })
+    }
+    if (req.method === 'POST' && pathname === '/api/hardware') {
+      const body = await readJsonBody<{ profileId: HardwareProfileId }>(req)
+      const active = saveActiveHardwareProfile(body.profileId)
+      return sendJson(res, 200, { active })
+    }
+
+    // Assets & Downloads
+    if (req.method === 'GET' && pathname === '/api/assets') {
+      return sendJson(res, 200, {
+        ...getFullAssetInventory(),
+        downloads: downloadManager.getStates(),
+        proxy: loadProxySettings()
+      })
+    }
+    if (req.method === 'POST' && pathname === '/api/assets/scan') {
+      return sendJson(res, 200, {
+        ...getFullAssetInventory(),
+        downloads: downloadManager.getStates()
+      })
+    }
+    if (req.method === 'POST' && pathname === '/api/assets/download') {
+      const body = await readJsonBody<{ assetId: string }>(req)
+      const state = downloadManager.enqueue(body.assetId)
+      return sendJson(res, 200, state)
+    }
+    if (req.method === 'POST' && pathname === '/api/assets/pause') {
+      const body = await readJsonBody<{ assetId: string }>(req)
+      downloadManager.pause(body.assetId)
+      return sendJson(res, 200, { ok: true })
+    }
+    if (req.method === 'POST' && pathname === '/api/assets/cancel') {
+      const body = await readJsonBody<{ assetId: string }>(req)
+      downloadManager.cancel(body.assetId)
+      return sendJson(res, 200, { ok: true })
+    }
+    if (req.method === 'POST' && pathname === '/api/assets/delete') {
+      const body = await readJsonBody<{ assetId: string }>(req)
+      const result = downloadManager.deleteInstalled(body.assetId)
+      return sendJson(res, 200, { ok: true, ...result })
+    }
+    if (req.method === 'POST' && pathname === '/api/settings/proxy') {
+      const body = await readJsonBody<{ proxy: string; useHfMirror: boolean }>(req)
+      const saved = saveProxySettings(body)
+      return sendJson(res, 200, saved)
+    }
+    if (req.method === 'POST' && pathname === '/api/settings/proxy/test') {
+      const body = await readJsonBody<{ proxy: string; useHfMirror: boolean }>(req)
+      const result = await testDownloadConnection(body)
+      return sendJson(res, 200, result)
+    }
+
+    // Engine doctor
+    if (req.method === 'GET' && pathname === '/api/engines/doctor') {
+      return sendJson(res, 200, await taskQueue.doctorAll())
+    }
+
+    // Upload input image or mask (base64 data URL)
+    if (req.method === 'POST' && pathname === '/api/inputs/upload') {
+      const body = await readJsonBody<{ dataUrl: string; filename?: string; kind?: string }>(req)
+      const match = /^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i.exec(body.dataUrl || '')
+      if (!match) return sendJson(res, 400, { error: '请上传有效的 PNG / JPEG / WebP 图片数据。' })
+      const ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase()
+      const buf = Buffer.from(match[2], 'base64')
+      fs.mkdirSync(INPUTS_ROOT, { recursive: true })
+      const prefix = body.kind === 'mask' ? 'mask' : 'input'
+      const name = `${prefix}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}.${ext}`
+      const fullPath = path.join(INPUTS_ROOT, name)
+      fs.writeFileSync(fullPath, buf)
+      return sendJson(res, 200, {
+        filename: name,
+        fullPath,
+        url: `/files/inputs/${name}`,
+        sizeBytes: buf.length
+      })
+    }
+
+    // Tasks & Queue
+    if (req.method === 'GET' && pathname === '/api/tasks') {
+      return sendJson(res, 200, taskQueue.list())
+    }
+    if (req.method === 'POST' && pathname === '/api/tasks') {
+      const body = await readJsonBody<GenerationRequest>(req)
+      const task = taskQueue.submit(body)
+      return sendJson(res, 200, task)
+    }
+    if (req.method === 'POST' && pathname.startsWith('/api/tasks/') && pathname.endsWith('/cancel')) {
+      const id = pathname.slice('/api/tasks/'.length, -'/cancel'.length)
+      return sendJson(res, 200, { ok: taskQueue.cancel(id) })
+    }
+
+    // Gallery / Versions
+    if (req.method === 'GET' && pathname === '/api/gallery') {
+      return sendJson(res, 200, listArtworkVersions())
+    }
+    if (req.method === 'DELETE' && pathname.startsWith('/api/gallery/')) {
+      const id = pathname.slice('/api/gallery/'.length)
+      return sendJson(res, 200, { ok: deleteArtworkVersion(id) })
+    }
+
+    // Safe static file serving for outputs & inputs
+    if (req.method === 'GET' && pathname.startsWith('/files/outputs/')) {
+      const rel = pathname.slice('/files/outputs/'.length)
+      const full = assertInsideRoot(path.join(OUTPUTS_ROOT, rel), OUTPUTS_ROOT, '作品文件')
+      return serveFile(res, full, req)
+    }
+    if (req.method === 'GET' && pathname.startsWith('/files/inputs/')) {
+      const rel = pathname.slice('/files/inputs/'.length)
+      const full = assertInsideRoot(path.join(INPUTS_ROOT, rel), INPUTS_ROOT, '输入素材')
+      return serveFile(res, full, req)
+    }
+
+    // Serve built Web UI
+    if (req.method === 'GET') {
+      const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '')
+      const target = path.join(WEB_DIST_ROOT, rel)
+      if (fs.existsSync(target) && fs.statSync(target).isFile()) {
+        return serveFile(res, target, req)
+      }
+      const fallback = path.join(WEB_DIST_ROOT, 'index.html')
+      if (fs.existsSync(fallback)) {
+        return serveFile(res, fallback, req)
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end('<h2>DSS-Art-Studio API 运行中</h2><p>请先运行 <code>pnpm run build:ui</code> 构建前端界面。</p>')
+      return
+    }
+
+    res.writeHead(404)
+    res.end('Not Found')
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    sendJson(res, 400, { error: message })
+  }
+})
+
+// Ensure core data dirs exist on startup
+for (const d of [DATA_ROOT, OUTPUTS_ROOT, INPUTS_ROOT]) {
+  fs.mkdirSync(d, { recursive: true })
+}
+
+server.listen(SERVER_PORT, SERVER_HOST, () => {
+  console.log(`[DSS-Art-Studio] 本机艺术工坊服务已启动: http://${SERVER_HOST}:${SERVER_PORT}/`)
+})

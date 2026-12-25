@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Runtime binaries, models, user data, and generated outputs (never commit)
+.runtime/
+data/
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
+*.dss-part

@@ -1,0 +1,191 @@
+export type EngineId = 'krea2' | 'moss' | 'tela'
+
+export type TaskMode =
+  | 'krea2-txt2img'
+  | 'krea2-ref'
+  | 'moss-txt2img'
+  | 'moss-img2img'
+  | 'moss-inpaint'
+  | 'moss-ref-edit'
+  | 'tela-image'
+  | 'tela-video'
+  | 'tela-upscale'
+
+export interface FileStatus {
+  id: string
+  filename: string
+  targetDir: string
+  fullPath: string
+  url: string
+  guideUrl: string
+  installed: boolean
+  hasPartial: boolean
+  partialBytes: number
+  actualSize: number
+  expectedSize?: number
+  extractZip?: boolean
+  verifyRelativePath?: string
+  note?: string
+  error?: string
+}
+
+export interface CatalogEntry {
+  id: string
+  engine: EngineId
+  kind: string
+  name: string
+  version: string
+  license: string
+  licenseUrl: string
+  description: string
+  vramHint: string
+  recommended: boolean
+  files: FileStatus[]
+}
+
+export interface AssetStatus {
+  entry: CatalogEntry
+  installed: boolean
+  partial: boolean
+  totalBytes: number
+  files: FileStatus[]
+}
+
+export interface DiscoveredModelFile {
+  filename: string
+  fullPath: string
+  sizeBytes: number
+  modifiedAt: string
+  inCatalog: boolean
+}
+
+export interface EngineLocalModels {
+  diffusion_models: DiscoveredModelFile[]
+  text_encoders: DiscoveredModelFile[]
+  vae: DiscoveredModelFile[]
+  loras: DiscoveredModelFile[]
+  mmproj: DiscoveredModelFile[]
+  config: DiscoveredModelFile[]
+  vae_approx: DiscoveredModelFile[]
+}
+
+export interface PresetStatus {
+  id: string
+  engine: EngineId
+  name: string
+  description: string
+  vramProfile: string
+  diffusionFile: string
+  textEncoderFile?: string
+  vaeFile?: string
+  mmprojFile?: string
+  defaultLoras?: Array<{ file: string; strength: number }>
+  defaultSteps: number
+  defaultCfg: number
+  requiredAssetIds: string[]
+  ready: boolean
+  missingAssetIds: string[]
+}
+
+export interface DownloadState {
+  assetId: string
+  name: string
+  status: 'queued' | 'downloading' | 'extracting' | 'verifying' | 'paused' | 'completed' | 'cancelled' | 'failed'
+  currentFile?: string
+  fileIndex: number
+  fileCount: number
+  downloadedBytes: number
+  totalBytes: number
+  speedBytesPerSec: number
+  error?: string
+  updatedAt: string
+}
+
+export interface ProxySettings {
+  proxy: string
+  useHfMirror: boolean
+}
+
+export interface AssetInventoryResponse {
+  catalog: AssetStatus[]
+  presets: PresetStatus[]
+  localModels: Record<EngineId, EngineLocalModels>
+  downloads: DownloadState[]
+  proxy: ProxySettings
+}
+
+export interface HardwareProfile {
+  id: 'vram-8g' | 'vram-12g' | 'vram-16g' | 'vram-24g'
+  name: string
+  vramGb: number
+  supportedNow: boolean
+  description: string
+  maxConcurrentJobs: number
+  minFreeVramMiB: number
+  minFreeDiskGiB: number
+  krea2: { defaultWidth: number; defaultHeight: number; maxPixels: number }
+  moss: { defaultWidth: number; defaultHeight: number; maxPixels: number }
+  tela: {
+    defaultImageWidth: number
+    defaultImageHeight: number
+    defaultVideoWidth: number
+    defaultVideoHeight: number
+    defaultVideoFrames: number
+    maxVideoFrames: number
+  }
+}
+
+export interface SystemResources {
+  cpuCores: number
+  ramTotalGiB: number
+  ramUsedGiB: number
+  ramFreeGiB: number
+  gpuAvailable: boolean
+  gpuName: string
+  vramTotalMiB: number
+  vramUsedMiB: number
+  vramFreeMiB: number
+  gpuUtilPercent: number
+  diskFreeGiB: number | null
+  sampledAt: string
+}
+
+export interface ArtworkVersion {
+  id: string
+  createdAt: string
+  engine: EngineId
+  mode: TaskMode
+  mediaType: 'image' | 'video'
+  filename: string
+  relativePath: string
+  fullPath: string
+  sizeBytes: number
+  durationMs: number
+  prompt: string
+  params: Record<string, unknown>
+  sourceVersionId?: string
+  engineCommand?: string
+}
+
+export interface StudioTask {
+  id: string
+  createdAt: string
+  startedAt?: string
+  finishedAt?: string
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+  request: Record<string, unknown> & { engine: EngineId; mode: TaskMode; prompt: string; dryRun?: boolean }
+  hardwareProfileId: string
+  logs: string[]
+  error?: string
+  version?: ArtworkVersion
+  dryRunOutput?: string
+  commandPreview?: string
+}
+
+export interface EngineDoctorResult {
+  engine: string
+  ok: boolean
+  binaryPath: string
+  summary: string
+  details: string
+}

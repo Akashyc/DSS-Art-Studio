@@ -1,0 +1,60 @@
+import type {
+  ArtworkVersion,
+  AssetInventoryResponse,
+  DownloadState,
+  EngineDoctorResult,
+  EngineId,
+  HardwareProfile,
+  ProxySettings,
+  StudioTask,
+  SystemResources
+} from './types'
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    ...init
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data?.error || `请求失败 (${res.status})`)
+  }
+  return data as T
+}
+
+export const api = {
+  getAssets: () => requestJson<AssetInventoryResponse>('/api/assets'),
+  scanAssets: () => requestJson<AssetInventoryResponse>('/api/assets/scan', { method: 'POST' }),
+  startDownload: (assetId: string) =>
+    requestJson<DownloadState>('/api/assets/download', { method: 'POST', body: JSON.stringify({ assetId }) }),
+  pauseDownload: (assetId: string) =>
+    requestJson('/api/assets/pause', { method: 'POST', body: JSON.stringify({ assetId }) }),
+  cancelDownload: (assetId: string) =>
+    requestJson('/api/assets/cancel', { method: 'POST', body: JSON.stringify({ assetId }) }),
+  deleteAsset: (assetId: string) =>
+    requestJson('/api/assets/delete', { method: 'POST', body: JSON.stringify({ assetId }) }),
+  saveProxy: (settings: ProxySettings) =>
+    requestJson<ProxySettings>('/api/settings/proxy', { method: 'POST', body: JSON.stringify(settings) }),
+  testProxy: (settings: ProxySettings) =>
+    requestJson<{ ok: boolean; latencyMs: number; bytes: number; url: string; error?: string }>(
+      '/api/settings/proxy/test',
+      { method: 'POST', body: JSON.stringify(settings) }
+    ),
+  getHardware: () => requestJson<{ active: HardwareProfile; profiles: HardwareProfile[] }>('/api/hardware'),
+  setHardware: (profileId: HardwareProfile['id']) =>
+    requestJson<{ active: HardwareProfile }>('/api/hardware', { method: 'POST', body: JSON.stringify({ profileId }) }),
+  getResources: () => requestJson<SystemResources>('/api/resources'),
+  doctorEngines: () => requestJson<Record<EngineId, EngineDoctorResult>>('/api/engines/doctor'),
+  uploadInput: (dataUrl: string, kind: 'input' | 'mask' = 'input') =>
+    requestJson<{ filename: string; fullPath: string; url: string; sizeBytes: number }>('/api/inputs/upload', {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl, kind })
+    }),
+  listTasks: () => requestJson<StudioTask[]>('/api/tasks'),
+  submitTask: (payload: Record<string, unknown>) =>
+    requestJson<StudioTask>('/api/tasks', { method: 'POST', body: JSON.stringify(payload) }),
+  cancelTask: (id: string) => requestJson('/api/tasks/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }),
+  listGallery: () => requestJson<ArtworkVersion[]>('/api/gallery'),
+  deleteGalleryItem: (id: string) =>
+    requestJson('/api/gallery/' + encodeURIComponent(id), { method: 'DELETE' })
+}

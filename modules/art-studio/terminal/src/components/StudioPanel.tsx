@@ -102,6 +102,29 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   const [submitting, setSubmitting] = useState(false)
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null)
   const [activeOnlyQueue, setActiveOnlyQueue] = useState(false)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+
+  const hasRunningTask = tasks.some((t) => t.status === 'running')
+  useEffect(() => {
+    if (!hasRunningTask) return
+    const timer = window.setInterval(() => setNowMs(Date.now()), 500)
+    return () => window.clearInterval(timer)
+  }, [hasRunningTask])
+
+  const formatElapsed = (t: StudioTask): string => {
+    if (t.status === 'queued') return '等待中'
+    let ms = t.version?.durationMs ?? 0
+    if (!ms && t.startedAt) {
+      const start = new Date(t.startedAt).getTime()
+      const end = t.finishedAt ? new Date(t.finishedAt).getTime() : nowMs
+      ms = Math.max(0, end - start)
+    }
+    const sec = ms / 1000
+    if (sec < 60) return `${sec.toFixed(1)}s`
+    const m = Math.floor(sec / 60)
+    const s = (sec % 60).toFixed(1)
+    return `${m}分 ${s}s`
+  }
 
   const enginePresets = useMemo(
     () => (inventory?.presets || []).filter((p) => p.engine === engine),
@@ -796,8 +819,12 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                     )}
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        {t.version ? `耗时 ${(t.version.durationMs / 1000).toFixed(1)}s · 点击图片可放大` : t.stage || ''}
+                      <span style={{ fontSize: 11.5, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+                        {t.status === 'running'
+                          ? `已耗时 ${formatElapsed(t)}`
+                          : t.status === 'queued'
+                            ? '排队等待中'
+                            : `耗时 ${formatElapsed(t)}${t.version ? ' · 点击图片可放大' : ''}`}
                       </span>
                       <button
                         type="button"

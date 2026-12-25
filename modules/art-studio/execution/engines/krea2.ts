@@ -69,19 +69,23 @@ export const krea2Adapter: EngineAdapter = {
     if (request.mmprojFile) {
       resolvedMmprojPath = assertModelFile('krea2', 'mmproj', request.mmprojFile)
     } else if (hasRefs && textEncoderFile.toLowerCase().endsWith('.gguf')) {
-      const mmprojDir = path.join(MODEL_DIRS.krea2, 'mmproj')
-      if (fs.existsSync(mmprojDir)) {
-        const found = fs.readdirSync(mmprojDir).find((f) => f.toLowerCase().endsWith('.gguf'))
-        if (found) resolvedMmprojPath = path.join(mmprojDir, found)
-      }
-      if (!resolvedMmprojPath) {
-        const fp8Candidate = path.join(MODEL_DIRS.krea2, 'text_encoders', 'qwen3vl_4b_fp8_scaled.safetensors')
-        if (fs.existsSync(fp8Candidate)) {
-          textEncoderFile = 'qwen3vl_4b_fp8_scaled.safetensors'
-          onLog('[Krea2] 检测到参考图且当前 GGUF 编码器未配 mmproj 视觉投影，已自动切换为内置视觉权重的 qwen3vl_4b_fp8_scaled.safetensors。')
-        } else {
+      // Prioritize native FP8 vision-capable encoder first: GGUF + Q8 mmproj in sd-cli causes 16x16 dark block artifacts on Krea2 refs!
+      const fp8Candidate = path.join(MODEL_DIRS.krea2, 'text_encoders', 'qwen3vl_4b_fp8_scaled.safetensors')
+      if (fs.existsSync(fp8Candidate)) {
+        textEncoderFile = 'qwen3vl_4b_fp8_scaled.safetensors'
+        onLog('[Krea2] 参考图模式已自动切换为内置完整视觉权重的 qwen3vl_4b_fp8_scaled.safetensors（规避 GGUF + Q8 mmproj 的 16×16 黑块伪影）。')
+      } else {
+        const mmprojDir = path.join(MODEL_DIRS.krea2, 'mmproj')
+        if (fs.existsSync(mmprojDir)) {
+          const found = fs.readdirSync(mmprojDir).find((f) => f.toLowerCase().endsWith('.gguf'))
+          if (found) {
+            resolvedMmprojPath = path.join(mmprojDir, found)
+            onLog('[Krea2] 警告：当前使用 GGUF + mmproj 跑参考图，若出现黑块请下载 qwen3vl_4b_fp8_scaled.safetensors。')
+          }
+        }
+        if (!resolvedMmprojPath) {
           throw new Error(
-            'Krea2 参考图模式需要视觉编码权重：请在「引擎与模型」下载 Qwen3-VL 4B mmproj 视觉投影，或下载/切换为 qwen3vl_4b_fp8_scaled.safetensors。'
+            'Krea2 参考图模式需要视觉编码权重：请在「引擎与模型」下载 qwen3vl_4b_fp8_scaled.safetensors（推荐，无色块）。'
           )
         }
       }

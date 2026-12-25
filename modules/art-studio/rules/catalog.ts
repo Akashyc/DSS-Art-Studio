@@ -194,13 +194,13 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     id: 'krea2-qwen3vl-fp8',
     engine: 'krea2',
     kind: 'text_encoder',
-    name: 'Qwen3-VL 4B FP8 编码器（含视觉权重 · 参考图可用）',
+    name: 'Qwen3-VL 4B FP8 编码器（参考图首选 · 无色块）',
     version: 'fp8-scaled',
     license: 'Apache-2.0',
     licenseUrl: 'https://huggingface.co/Comfy-Org/Krea-2',
-    description: '内置完整视觉权重的 FP8 文本编码器，Krea2 参考图模式可直接读取图片，无需额外 mmproj。',
+    description: '内置完整原生视觉权重的 FP8 编码器，Krea2 参考图模式会自动优先使用它，彻底避免 GGUF + Q8 mmproj 的黑块伪影。',
     vramHint: '5.24 GB',
-    recommended: false,
+    recommended: true,
     files: [
       {
         id: 'qwen3vl-4b-fp8-safetensors',
@@ -215,13 +215,13 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     id: 'krea2-qwen3vl-mmproj',
     engine: 'krea2',
     kind: 'mmproj',
-    name: 'Qwen3-VL 4B 视觉投影 (mmproj Q8_0 · 参考图轻量化推荐)',
+    name: 'Qwen3-VL 4B 视觉投影 (mmproj Q8_0 · 备选)',
     version: 'Q8_0',
     license: 'Apache-2.0',
     licenseUrl: 'https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF',
-    description: '仅 450 MB！搭配 Qwen3-VL 4B Q4 GGUF 跑参考图模式时可免切回 5.2 GB FP8 编码器，加载更快、更省内存。',
+    description: '仅作极低内存备选：实测在 sd-cli 的 Krea2 参考图模式下易出现 16×16 黑块噪点，推荐优先使用上方 FP8 编码器。',
     vramHint: '约 450 MB',
-    recommended: true,
+    recommended: false,
     files: [
       {
         id: 'qwen3vl-4b-mmproj-q8',

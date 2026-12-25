@@ -236,16 +236,33 @@ export async function searchHuggingFaceLoras(engine: EngineId, keyword?: string)
   return results
 }
 
-const DEFAULT_CIVITAI_QUERY: Record<EngineId, string> = {
-  krea2: 'krea',
-  moss: 'moss',
-  tela: 'minimax'
+const CIVITAI_BASE_MODELS: Record<EngineId, string[]> = {
+  krea2: ['Krea 2', 'Krea 2 Turbo'],
+  moss: ['MOSS Image'],
+  tela: ['MiniMax H3', 'MiniMax H3 Image']
 }
 
-export async function searchCivitaiLoras(engine: EngineId, keyword?: string): Promise<OnlineLoraItem[]> {
-  const q = keyword?.trim() ? `${DEFAULT_CIVITAI_QUERY[engine]} ${keyword.trim()}` : DEFAULT_CIVITAI_QUERY[engine]
-  const apiUrl = `https://civitai.com/api/v1/models?types=LORA&sort=Most%20Downloaded&limit=18&query=${encodeURIComponent(q)}`
+export async function searchCivitaiLoras(
+  engine: EngineId,
+  keyword?: string,
+  sort: 'Most Downloaded' | 'Highest Rated' | 'Newest' = 'Most Downloaded',
+  page = 1
+): Promise<{ items: OnlineLoraItem[]; hasMore: boolean }> {
+  const baseModels = CIVITAI_BASE_MODELS[engine]
+  const params = new URLSearchParams()
+  params.set('types', 'LORA')
+  params.set('sort', sort)
+  params.set('limit', '36')
+  params.set('page', String(Math.max(1, page)))
+  for (const bm of baseModels) {
+    params.append('baseModels', bm)
+  }
+  if (keyword?.trim()) {
+    params.set('query', keyword.trim())
+  }
+  const apiUrl = `https://civitai.com/api/v1/models?${params.toString()}`
   const res = await fetchJsonWithProxy<{
+    metadata?: { nextPage?: string; currentPage?: number; totalPages?: number }
     items?: Array<{
       id: number
       name: string
@@ -253,6 +270,7 @@ export async function searchCivitaiLoras(engine: EngineId, keyword?: string): Pr
       modelVersions?: Array<{
         id: number
         name?: string
+        baseModel?: string
         trainedWords?: string[]
         images?: Array<{ url?: string; nsfwLevel?: number }>
         files?: Array<{ name?: string; downloadUrl?: string; primary?: boolean }>
@@ -260,9 +278,14 @@ export async function searchCivitaiLoras(engine: EngineId, keyword?: string): Pr
     }>
   }>(apiUrl)
 
+  const baseSet = new Set(baseModels.map((b) => b.toLowerCase()))
   const results: OnlineLoraItem[] = []
   for (const m of res.items || []) {
-    const ver = m.modelVersions?.[0]
+    const versions = m.modelVersions || []
+    // Pick the newest version that actually matches this engine's baseModel!
+    const ver =
+      versions.find((v) => v.baseModel && baseSet.has(v.baseModel.toLowerCase())) ||
+      versions[0]
     if (!ver) continue
     const file = ver.files?.find((f) => f.primary && f.name?.toLowerCase().endsWith('.safetensors'))
       || ver.files?.find((f) => f.name?.toLowerCase().endsWith('.safetensors'))
@@ -274,15 +297,15 @@ export async function searchCivitaiLoras(engine: EngineId, keyword?: string): Pr
     results.push({
       id: `civitai:${m.id}:${ver.id}`,
       engine,
-      name: m.name,
-      category: 'Civitai',
+      name: ver.name ? `${m.name} (${ver.name})` : m.name,
+      category: ver.baseModel || 'Civitai',
       repo: `civitai.com/models/${m.id}`,
       filename: safeName,
       targetSubdir: '线上下载',
       url: file.downloadUrl,
-      guideUrl: `https://civitai.com/models/${m.id}`,
-      triggerWords: (ver.trainedWords || []).filter(Boolean).slice(0, 6),
-      description: `Civitai 社区 LoRA · 👍 ${m.stats?.thumbsUpCount ?? 0} · ⬇ ${m.stats?.downloadCount ?? 0}`,
+      guideUrl: `https://civitai.com/models/${m.id}?modelVersionId=${ver.id}`,
+      triggerWords: (ver.trainedWords || []).filter(Boolean).slice(0, 8),
+      description: `${ver.baseModel || 'Civitai'} · 👍 ${m.stats?.thumbsUpCount ?? 0} · ⬇ ${m.stats?.downloadCount ?? 0}`,
       recommendedStrength: 0.8,
       installed: Boolean(installedRel),
       installedRelPath: installedRel,
@@ -292,24 +315,34 @@ export async function searchCivitaiLoras(engine: EngineId, keyword?: string): Pr
       source: 'civitai'
     })
   }
-  return results
+  const hasMore = Boolean(res.metadata?.nextPage) || (res.items?.length ?? 0) >= 36
+  return { items: results, hasMore }
 }
 
 export async function searchOnlineLorasMulti(
   engine: EngineId,
   keyword: string,
-  source: 'all' | 'civitai' | 'huggingface' = 'all'
-): Promise<OnlineLoraItem[]> {
-  if (source === 'civitai') return searchCivitaiLoras(engine, keyword)
-  if (source === 'huggingface') return searchHuggingFaceLoras(engine, keyword)
+  source: 'all' | 'civitai' | 'huggingface' = 'all',
+  sort: 'Most Downloaded' | 'Highest Rated' | 'Newest' = 'Most Downloaded',
+  page = 1
+): Promise<{ items: OnlineLoraItem[]; hasMore: boolean }> {
+  if (source === 'civitai') return searchCivitaiLoras(engine, keyword, sort, page)
+  if (source === 'huggingface') {
+    const items = page === 1 ? await searchHuggingFaceLoras(engine, keyword) : []
+    return { items, hasMore: false }
+  }
   const [civ, hf] = await Promise.allSettled([
-    searchCivitaiLoras(engine, keyword),
-    searchHuggingFaceLoras(engine, keyword)
+    searchCivitaiLoras(engine, keyword, sort, page),
+    page === 1 ? searchHuggingFaceLoras(engine, keyword) : Promise.resolve([])
   ])
   const out: OnlineLoraItem[] = []
-  if (civ.status === 'fulfilled') out.push(...civ.value)
+  let hasMore = false
+  if (civ.status === 'fulfilled') {
+    out.push(...civ.value.items)
+    hasMore = civ.value.hasMore
+  }
   if (hf.status === 'fulfilled') out.push(...hf.value)
-  return out
+  return { items: out, hasMore }
 }
 
 class LoraDownloadManager extends EventEmitter {

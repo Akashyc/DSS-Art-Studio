@@ -349,8 +349,10 @@ const server = http.createServer(async (req, res) => {
       const eng = (url.searchParams.get('engine') || 'krea2') as EngineId
       const q = url.searchParams.get('q') || ''
       const src = (url.searchParams.get('source') || 'all') as 'all' | 'civitai' | 'huggingface'
-      const items = await searchOnlineLorasMulti(eng, q, src)
-      return sendJson(res, 200, { items, downloads: loraDownloader.list() })
+      const sort = (url.searchParams.get('sort') || 'Most Downloaded') as 'Most Downloaded' | 'Highest Rated' | 'Newest'
+      const page = Number(url.searchParams.get('page') || 1)
+      const { items, hasMore } = await searchOnlineLorasMulti(eng, q, src, sort, page)
+      return sendJson(res, 200, { items, hasMore, page, downloads: loraDownloader.list() })
     }
     if (req.method === 'POST' && pathname === '/api/loras/download') {
       const body = await readJsonBody<{
@@ -376,6 +378,36 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/loras/favorites/toggle') {
       const body = await readJsonBody<{ key: string }>(req)
       return sendJson(res, 200, toggleFavoriteLora(body.key))
+    }
+    if (req.method === 'POST' && pathname === '/api/loras/delete') {
+      const body = await readJsonBody<{ engine: EngineId; filename: string }>(req)
+      if (!['krea2', 'moss', 'tela'].includes(body.engine)) {
+        return sendJson(res, 400, { error: '未知引擎' })
+      }
+      const rel = (body.filename || '').replace(/\\/g, '/').trim()
+      if (!rel || rel.startsWith('/') || rel.includes('..') || /^[a-zA-Z]:/.test(rel)) {
+        return sendJson(res, 400, { error: '非法 LoRA 文件路径' })
+      }
+      const loraRoot = path.join(MODEL_DIRS[body.engine], 'loras')
+      const target = assertInsideRoot(path.join(loraRoot, ...rel.split('/')), loraRoot, 'LoRA 文件')
+      if (!fs.existsSync(target)) {
+        return sendJson(res, 404, { error: '目标 LoRA 文件不存在' })
+      }
+      const removed: string[] = []
+      fs.rmSync(target, { force: true })
+      removed.push(target)
+      // Also clean up matching sidecars (.txt, .metadata.json, .webp, .png, .jpg, .jpeg)
+      const ext = path.extname(target)
+      const baseNoExt = ext ? target.slice(0, -ext.length) : target
+      for (const scExt of ['.txt', '.metadata.json', '.webp', '.png', '.jpg', '.jpeg']) {
+        const sc = baseNoExt + scExt
+        if (fs.existsSync(sc)) {
+          fs.rmSync(sc, { force: true })
+          removed.push(sc)
+        }
+      }
+      broadcast('inventory', getFullAssetInventory())
+      return sendJson(res, 200, { ok: true, removed })
     }
 
     // Stream upload local LoRA (and optional sidecars .txt/.json/.png/.webp/.jpg) with auto engine detection

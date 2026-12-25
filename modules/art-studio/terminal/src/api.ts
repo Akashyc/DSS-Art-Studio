@@ -81,10 +81,21 @@ export const api = {
     requestJson<{ items: OnlineLoraItem[]; downloads: LoraDownloadJob[] }>(
       '/api/loras/curated' + (engine ? `?engine=${engine}` : '')
     ),
-  searchOnlineLoras: (engine: EngineId, q: string, source: 'all' | 'civitai' | 'huggingface' = 'all') =>
-    requestJson<{ items: OnlineLoraItem[]; downloads: LoraDownloadJob[] }>(
-      `/api/loras/search?engine=${engine}&q=${encodeURIComponent(q)}&source=${source}`
+  searchOnlineLoras: (
+    engine: EngineId,
+    q: string,
+    source: 'all' | 'civitai' | 'huggingface' = 'all',
+    sort: 'Most Downloaded' | 'Highest Rated' | 'Newest' = 'Most Downloaded',
+    page = 1
+  ) =>
+    requestJson<{ items: OnlineLoraItem[]; hasMore: boolean; page: number; downloads: LoraDownloadJob[] }>(
+      `/api/loras/search?engine=${engine}&q=${encodeURIComponent(q)}&source=${source}&sort=${encodeURIComponent(sort)}&page=${page}`
     ),
+  deleteLocalLora: (engine: EngineId, filename: string) =>
+    requestJson<{ ok: boolean; removed: string[] }>('/api/loras/delete', {
+      method: 'POST',
+      body: JSON.stringify({ engine, filename })
+    }),
   downloadOnlineLora: (payload: {
     id: string
     engine: EngineId

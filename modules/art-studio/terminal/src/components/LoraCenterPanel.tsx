@@ -42,9 +42,12 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
   const [search, setSearch] = useState('')
 
   const [curated, setCurated] = useState<OnlineLoraItem[]>([])
-  const [onlineSource, setOnlineSource] = useState<'all' | 'civitai' | 'huggingface'>('all')
+  const [onlineSource, setOnlineSource] = useState<'all' | 'civitai' | 'huggingface'>('civitai')
+  const [onlineSort, setOnlineSort] = useState<'Most Downloaded' | 'Highest Rated' | 'Newest'>('Most Downloaded')
   const [onlineQuery, setOnlineQuery] = useState('')
   const [onlineResults, setOnlineResults] = useState<OnlineLoraItem[]>([])
+  const [onlinePage, setOnlinePage] = useState(1)
+  const [hasMoreOnline, setHasMoreOnline] = useState(false)
   const [searchingOnline, setSearchingOnline] = useState(false)
   const [triggerModal, setTriggerModal] = useState<{ title: string; text: string } | null>(null)
   const [importOpen, setImportOpen] = useState(false)
@@ -144,13 +147,20 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
 
   const downloadMap = new Map(loraDownloads.map((d) => [d.id, d]))
 
-  const handleOnlineSearch = async () => {
+  const handleOnlineSearch = async (nextPage = 1, append = false) => {
     setSearchingOnline(true)
     try {
-      const res = await api.searchOnlineLoras(engine, onlineQuery, onlineSource)
-      setOnlineResults(res.items || [])
-      if ((res.items || []).length === 0) {
-        onToast('未找到匹配的线上 .safetensors LoRA，可换个英文关键词或切换来源试试。')
+      const res = await api.searchOnlineLoras(engine, onlineQuery, onlineSource, onlineSort, nextPage)
+      const list = res.items || []
+      setOnlineResults((prev) => {
+        if (!append) return list
+        const seen = new Set(prev.map((x) => x.id))
+        return [...prev, ...list.filter((x) => !seen.has(x.id))]
+      })
+      setOnlinePage(nextPage)
+      setHasMoreOnline(Boolean(res.hasMore))
+      if (!append && list.length === 0) {
+        onToast('未找到匹配的线上 .safetensors LoRA，可清空关键词浏览全量热门或换个词试试。')
       }
     } catch (e) {
       onToast(e instanceof Error ? e.message : '线上搜索失败，请检查代理或镜像设置。')
@@ -158,6 +168,13 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
       setSearchingOnline(false)
     }
   }
+
+  // Auto-load hot online LoRAs by exact baseModel when entering Online tab or switching engine/source/sort
+  useEffect(() => {
+    if (subTab === 'online') {
+      void handleOnlineSearch(1, false)
+    }
+  }, [subTab, engine, onlineSource, onlineSort])
 
   const startOnlineDownload = async (item: OnlineLoraItem) => {
     try {
@@ -231,26 +248,36 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
           ) : (
             <div style={{ display: 'flex', gap: 8, flex: 1, minWidth: 280, flexWrap: 'wrap' }}>
               <div className="seg-control">
-                <button type="button" className={`seg-btn ${onlineSource === 'all' ? 'active' : ''}`} onClick={() => setOnlineSource('all')}>
-                  全部来源
-                </button>
                 <button type="button" className={`seg-btn ${onlineSource === 'civitai' ? 'active' : ''}`} onClick={() => setOnlineSource('civitai')}>
-                  Civitai
+                  Civitai（精准底模）
+                </button>
+                <button type="button" className={`seg-btn ${onlineSource === 'all' ? 'active' : ''}`} onClick={() => setOnlineSource('all')}>
+                  双源合并
                 </button>
                 <button type="button" className={`seg-btn ${onlineSource === 'huggingface' ? 'active' : ''}`} onClick={() => setOnlineSource('huggingface')}>
                   Hugging Face
                 </button>
               </div>
+              <select
+                className="select"
+                style={{ width: 132 }}
+                value={onlineSort}
+                onChange={(e) => setOnlineSort(e.target.value as 'Most Downloaded' | 'Highest Rated' | 'Newest')}
+              >
+                <option value="Most Downloaded">最多下载</option>
+                <option value="Highest Rated">最高好评</option>
+                <option value="Newest">最新发布</option>
+              </select>
               <input
                 className="input"
-                style={{ flex: 1, minWidth: 200 }}
-                placeholder={`搜索 ${engine.toUpperCase()} 线上 LoRA（如 anime / style / lighting）...`}
+                style={{ flex: 1, minWidth: 180 }}
+                placeholder={`留空浏览全部 ${engine.toUpperCase()} 热门，或输入关键词筛选...`}
                 value={onlineQuery}
                 onChange={(e) => setOnlineQuery(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && void handleOnlineSearch()}
+                onKeyDown={(e) => e.key === 'Enter' && void handleOnlineSearch(1, false)}
               />
-              <button type="button" className="btn btn-primary" disabled={searchingOnline} onClick={handleOnlineSearch}>
-                {searchingOnline ? '搜索中...' : '搜索线上 LoRA'}
+              <button type="button" className="btn btn-primary" disabled={searchingOnline} onClick={() => void handleOnlineSearch(1, false)}>
+                {searchingOnline ? '加载中...' : '搜索 / 刷新'}
               </button>
             </div>
           )}
@@ -347,6 +374,22 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                         查看触发词
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger"
+                      onClick={async () => {
+                        if (!window.confirm(`确认永久删除本地 LoRA「${titleText}」及其配套触发词/预览图？`)) return
+                        try {
+                          await api.deleteLocalLora(engine, item.filename)
+                          await onRefresh()
+                          onToast(`已删除 LoRA：${titleText}`)
+                        } catch (e) {
+                          onToast(e instanceof Error ? e.message : String(e))
+                        }
+                      }}
+                    >
+                      删除
+                    </button>
                   </div>
                 </div>
               </div>
@@ -452,6 +495,18 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                   )
                 })}
               </div>
+              {hasMoreOnline && (
+                <div style={{ textAlign: 'center', marginTop: 18 }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={searchingOnline}
+                    onClick={() => void handleOnlineSearch(onlinePage + 1, true)}
+                  >
+                    {searchingOnline ? '加载下一页中...' : `加载更多（当前第 ${onlinePage} 页，已显示 ${onlineResults.length} 个）`}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

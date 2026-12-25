@@ -118,6 +118,10 @@ export const App: React.FC = () => {
         return [task, ...prev]
       })
     })
+    es.addEventListener('tasks-sync', (e) => {
+      const list = JSON.parse((e as MessageEvent).data) as StudioTask[]
+      setTasks(list)
+    })
     es.addEventListener('gallery', (e) => {
       const version = JSON.parse((e as MessageEvent).data) as ArtworkVersion
       setGallery((prev) => [version, ...prev.filter((x) => x.id !== version.id)])

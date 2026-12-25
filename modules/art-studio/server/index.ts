@@ -123,6 +123,7 @@ function broadcast(event: string, payload: unknown) {
 downloadManager.on('update', (state) => broadcast('download', state))
 downloadManager.on('inventory-changed', () => broadcast('inventory', getFullAssetInventory()))
 taskQueue.on('task', (task) => broadcast('task', task))
+taskQueue.on('tasks-sync', (tasks) => broadcast('tasks-sync', tasks))
 taskQueue.on('gallery-changed', (version) => broadcast('gallery', version))
 
 const server = http.createServer(async (req, res) => {
@@ -297,6 +298,13 @@ const server = http.createServer(async (req, res) => {
       const id = pathname.slice('/api/tasks/'.length, -'/cancel'.length)
       return sendJson(res, 200, { ok: taskQueue.cancel(id) })
     }
+    if (req.method === 'POST' && pathname === '/api/tasks/clear') {
+      return sendJson(res, 200, { ok: true, removed: taskQueue.clearFinished() })
+    }
+    if (req.method === 'DELETE' && pathname.startsWith('/api/tasks/')) {
+      const id = pathname.slice('/api/tasks/'.length)
+      return sendJson(res, 200, { ok: taskQueue.remove(id) })
+    }
 
     // Gallery / Versions
     if (req.method === 'GET' && pathname === '/api/gallery') {
@@ -304,7 +312,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'DELETE' && pathname.startsWith('/api/gallery/')) {
       const id = pathname.slice('/api/gallery/'.length)
-      return sendJson(res, 200, { ok: deleteArtworkVersion(id) })
+      const ok = deleteArtworkVersion(id)
+      if (ok) {
+        taskQueue.removeByVersionId(id)
+      }
+      return sendJson(res, 200, { ok })
     }
 
     // Safe static file serving for outputs & inputs

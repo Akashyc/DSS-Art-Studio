@@ -69,6 +69,8 @@ export const api = {
   submitTask: (payload: Record<string, unknown>) =>
     requestJson<StudioTask>('/api/tasks', { method: 'POST', body: JSON.stringify(payload) }),
   cancelTask: (id: string) => requestJson('/api/tasks/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }),
+  removeTask: (id: string) => requestJson('/api/tasks/' + encodeURIComponent(id), { method: 'DELETE' }),
+  clearFinishedTasks: () => requestJson<{ ok: boolean; removed: number }>('/api/tasks/clear', { method: 'POST' }),
   listGallery: () => requestJson<ArtworkVersion[]>('/api/gallery'),
   deleteGalleryItem: (id: string) =>
     requestJson('/api/gallery/' + encodeURIComponent(id), { method: 'DELETE' })

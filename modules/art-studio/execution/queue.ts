@@ -76,7 +76,44 @@ class SingleGpuQueue extends EventEmitter {
   private activeAbort: AbortController | null = null
 
   list(): StudioTask[] {
-    return this.tasks.slice(0, 60)
+    // Drop completed tasks whose artwork file was deleted from disk
+    this.tasks = this.tasks.filter((t) => {
+      if (t.status === 'completed' && t.version && !fs.existsSync(t.version.fullPath)) {
+        return false
+      }
+      return true
+    })
+    return this.tasks.slice(0, 30)
+  }
+
+  remove(id: string): boolean {
+    const idx = this.tasks.findIndex((t) => t.id === id)
+    if (idx < 0) return false
+    const task = this.tasks[idx]
+    if (task.status === 'queued' || task.status === 'running') {
+      return false
+    }
+    this.tasks.splice(idx, 1)
+    this.emit('tasks-sync', this.list())
+    return true
+  }
+
+  clearFinished(): number {
+    const before = this.tasks.length
+    this.tasks = this.tasks.filter((t) => t.status === 'queued' || t.status === 'running')
+    const removed = before - this.tasks.length
+    if (removed > 0) {
+      this.emit('tasks-sync', this.list())
+    }
+    return removed
+  }
+
+  removeByVersionId(versionId: string): void {
+    const before = this.tasks.length
+    this.tasks = this.tasks.filter((t) => t.version?.id !== versionId)
+    if (this.tasks.length !== before) {
+      this.emit('tasks-sync', this.list())
+    }
   }
 
   get(id: string): StudioTask | undefined {

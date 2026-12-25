@@ -13,6 +13,8 @@ export interface UseLoraPayload {
 interface LoraCenterPanelProps {
   inventory: AssetInventoryResponse | null
   loraDownloads: LoraDownloadJob[]
+  favorites: string[]
+  onToggleFavorite: (key: string) => Promise<void>
   onRefresh: () => Promise<void>
   onUseInStudio: (payload: UseLoraPayload) => void
   onPreviewImage: (img: LightboxImage) => void
@@ -27,6 +29,8 @@ function formatMB(bytes: number): string {
 export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
   inventory,
   loraDownloads,
+  favorites,
+  onToggleFavorite,
   onRefresh,
   onUseInStudio,
   onPreviewImage,
@@ -37,11 +41,12 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<string>('全部')
   const [search, setSearch] = useState('')
 
-  // Online browse & HF live search
   const [curated, setCurated] = useState<OnlineLoraItem[]>([])
-  const [hfQuery, setHfQuery] = useState('')
-  const [hfResults, setHfResults] = useState<OnlineLoraItem[]>([])
-  const [searchingHf, setSearchingHf] = useState(false)
+  const [onlineSource, setOnlineSource] = useState<'all' | 'civitai' | 'huggingface'>('all')
+  const [onlineQuery, setOnlineQuery] = useState('')
+  const [onlineResults, setOnlineResults] = useState<OnlineLoraItem[]>([])
+  const [searchingOnline, setSearchingOnline] = useState(false)
+  const [triggerModal, setTriggerModal] = useState<{ title: string; text: string } | null>(null)
 
   useEffect(() => {
     void api
@@ -49,13 +54,16 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
       .then((res) => setCurated(res.items || []))
       .catch(() => {})
     setCategoryFilter('全部')
-    setHfResults([])
+    setOnlineResults([])
   }, [engine, inventory])
+
+  const favSet = useMemo(() => new Set(favorites), [favorites])
+  const favKey = (eng: EngineId, filename: string) => `${eng}:${filename}`
 
   const localList: DiscoveredModelFile[] = inventory?.localModels[engine]?.loras || []
 
   const categories = useMemo(() => {
-    const set = new Set<string>(['全部'])
+    const set = new Set<string>(['全部', '★ 已收藏'])
     for (const item of localList) {
       set.add(item.category || '未分类')
     }
@@ -64,9 +72,10 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
 
   const filteredLocal = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return localList.filter((item) => {
+    const list = localList.filter((item) => {
       const cat = item.category || '未分类'
-      if (categoryFilter !== '全部' && cat !== categoryFilter) return false
+      if (categoryFilter === '★ 已收藏' && !favSet.has(favKey(engine, item.filename))) return false
+      if (categoryFilter !== '全部' && categoryFilter !== '★ 已收藏' && cat !== categoryFilter) return false
       if (!q) return true
       return (
         (item.displayName || '').toLowerCase().includes(q) ||
@@ -74,22 +83,28 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
         (item.triggerWords || []).some((w) => w.toLowerCase().includes(q))
       )
     })
-  }, [localList, categoryFilter, search])
+    return list.sort((a, b) => {
+      const fa = favSet.has(favKey(engine, a.filename)) ? 0 : 1
+      const fb = favSet.has(favKey(engine, b.filename)) ? 0 : 1
+      if (fa !== fb) return fa - fb
+      return 0
+    })
+  }, [localList, categoryFilter, search, favSet, engine])
 
   const downloadMap = new Map(loraDownloads.map((d) => [d.id, d]))
 
-  const handleHfSearch = async () => {
-    setSearchingHf(true)
+  const handleOnlineSearch = async () => {
+    setSearchingOnline(true)
     try {
-      const res = await api.searchOnlineLoras(engine, hfQuery)
-      setHfResults(res.items || [])
+      const res = await api.searchOnlineLoras(engine, onlineQuery, onlineSource)
+      setOnlineResults(res.items || [])
       if ((res.items || []).length === 0) {
-        onToast('未在 Hugging Face 找到匹配的 .safetensors LoRA，可换个英文关键词试试。')
+        onToast('未找到匹配的线上 .safetensors LoRA，可换个英文关键词或切换来源试试。')
       }
     } catch (e) {
-      onToast(e instanceof Error ? e.message : '线上搜索失败，请检查代理或 HF 镜像设置。')
+      onToast(e instanceof Error ? e.message : '线上搜索失败，请检查代理或镜像设置。')
     } finally {
-      setSearchingHf(false)
+      setSearchingOnline(false)
     }
   }
 
@@ -101,9 +116,10 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
         url: item.url,
         filename: item.filename,
         targetSubdir: item.targetSubdir,
-        triggerWords: item.triggerWords
+        triggerWords: item.triggerWords,
+        previewUrl: item.previewUrl
       })
-      onToast(`开始下载 LoRA：${item.name}`)
+      onToast(`开始下载 LoRA：${item.name}（将自动保存封面与触发词）`)
     } catch (e) {
       onToast(e instanceof Error ? e.message : String(e))
     }
@@ -111,13 +127,12 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      {/* 顶部控制卡片 */}
       <div className="card">
         <div className="card-header" style={{ marginBottom: 14 }}>
           <div>
-            <h2 className="card-title">LoRA 中心 · 本地分组管理 & 线上探索下载</h2>
+            <h2 className="card-title">LoRA 中心 · 本地分组收藏 & 多源线上探索</h2>
             <p className="card-sub">
-              本地已识别：Krea2 ({inventory?.localModels.krea2.loras.length || 0}) · MOSS ({inventory?.localModels.moss.loras.length || 0}) · Tela ({inventory?.localModels.tela.loras.length || 0})。自动读取同名触发词与预览图。
+              支持 Civitai（带实拍封面与触发词）与 Hugging Face 双源检索，下载后自动保存封面预览图与触发词。
             </p>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -135,7 +150,6 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
           </div>
         </div>
 
-        {/* 引擎切换 + 搜索 */}
         <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
           <div className="seg-control">
             {(['krea2', 'moss', 'tela'] as EngineId[]).map((id) => (
@@ -154,22 +168,33 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
               onChange={(e) => setSearch(e.target.value)}
             />
           ) : (
-            <div style={{ display: 'flex', gap: 8, flex: 1, minWidth: 260 }}>
+            <div style={{ display: 'flex', gap: 8, flex: 1, minWidth: 280, flexWrap: 'wrap' }}>
+              <div className="seg-control">
+                <button type="button" className={`seg-btn ${onlineSource === 'all' ? 'active' : ''}`} onClick={() => setOnlineSource('all')}>
+                  全部来源
+                </button>
+                <button type="button" className={`seg-btn ${onlineSource === 'civitai' ? 'active' : ''}`} onClick={() => setOnlineSource('civitai')}>
+                  Civitai
+                </button>
+                <button type="button" className={`seg-btn ${onlineSource === 'huggingface' ? 'active' : ''}`} onClick={() => setOnlineSource('huggingface')}>
+                  Hugging Face
+                </button>
+              </div>
               <input
                 className="input"
-                placeholder={`在 Hugging Face 实时搜索 ${engine.toUpperCase()} LoRA（如 anime / style / lighting）...`}
-                value={hfQuery}
-                onChange={(e) => setHfQuery(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && void handleHfSearch()}
+                style={{ flex: 1, minWidth: 200 }}
+                placeholder={`搜索 ${engine.toUpperCase()} 线上 LoRA（如 anime / style / lighting）...`}
+                value={onlineQuery}
+                onChange={(e) => setOnlineQuery(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && void handleOnlineSearch()}
               />
-              <button type="button" className="btn btn-primary" disabled={searchingHf} onClick={handleHfSearch}>
-                {searchingHf ? '搜索中...' : '实时搜索 HF 线上 LoRA'}
+              <button type="button" className="btn btn-primary" disabled={searchingOnline} onClick={handleOnlineSearch}>
+                {searchingOnline ? '搜索中...' : '搜索线上 LoRA'}
               </button>
             </div>
           )}
         </div>
 
-        {/* 本地分类胶囊 */}
         {subTab === 'local' && (
           <div className="size-chips" style={{ marginTop: 12 }}>
             {categories.map((cat) => (
@@ -186,12 +211,13 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
         )}
       </div>
 
-      {/* 本地 LoRA 网格（统一 16:9 封面高度 + 触发词 2 行截断，严丝合缝对齐） */}
       {subTab === 'local' && (
         <div className="gallery-grid">
           {filteredLocal.map((item) => {
             const titleText = item.displayName || item.filename
             const triggerText = item.triggerWords?.join(', ') || ''
+            const key = favKey(engine, item.filename)
+            const isFav = favSet.has(key)
             return (
               <div key={item.filename} className="gallery-card">
                 <div className="gallery-media" style={{ aspectRatio: '16 / 9' }}>
@@ -213,6 +239,14 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                       <div className="lora-cover-title">{titleText.replace(/^\[[^\]]+\]\s*/, '')}</div>
                     </div>
                   )}
+                  <button
+                    type="button"
+                    className={`fav-star-btn ${isFav ? 'active' : ''}`}
+                    title={isFav ? '取消收藏' : '收藏并置顶'}
+                    onClick={() => void onToggleFavorite(key)}
+                  >
+                    {isFav ? '★' : '☆'}
+                  </button>
                 </div>
                 <div className="gallery-body">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
@@ -224,11 +258,6 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                   <div className="lora-card-title" title={titleText}>{titleText}</div>
                   {item.description && (
                     <div className="lora-card-desc" title={item.description}>{item.description}</div>
-                  )}
-                  {triggerText && (
-                    <div className="lora-trigger-pill" title={triggerText}>
-                      触发词：{triggerText}
-                    </div>
                   )}
                   <div className="mono lora-card-path" title={item.filename}>
                     {item.filename}
@@ -252,12 +281,9 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                       <button
                         type="button"
                         className="btn btn-sm"
-                        onClick={async () => {
-                          await navigator.clipboard.writeText(triggerText)
-                          onToast('已复制完整触发词！')
-                        }}
+                        onClick={() => setTriggerModal({ title: titleText, text: triggerText })}
                       >
-                        复制触发词
+                        查看触发词
                       </button>
                     )}
                   </div>
@@ -268,73 +294,98 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
         </div>
       )}
 
-      {/* 线上推荐 & HF 实时搜索结果 */}
       {subTab === 'online' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          {hfResults.length > 0 && (
+          {onlineResults.length > 0 && (
             <div className="card">
               <div className="card-header">
                 <div>
-                  <h3 className="card-title">Hugging Face 线上搜索结果 ({hfResults.length})</h3>
-                  <p className="card-sub">点击「一键下载」将直接保存到工坊独立目录（{engine}/loras/线上下载/）并立即可用</p>
+                  <h3 className="card-title">线上搜索结果 ({onlineResults.length})</h3>
+                  <p className="card-sub">点击「一键下载」将直接保存到 {engine}/loras/线上下载/，并自动保存封面图与触发词</p>
                 </div>
               </div>
-              <div className="asset-grid">
-                {hfResults.map((item) => {
+              <div className="gallery-grid">
+                {onlineResults.map((item) => {
                   const job = downloadMap.get(item.id)
                   const pct = job && job.totalBytes > 0 ? Math.min(100, (job.downloadedBytes / job.totalBytes) * 100) : 0
+                  const triggerText = item.triggerWords?.join(', ') || ''
                   return (
-                    <div key={item.id} className="task-item">
-                      <div className="task-head">
-                        <div className="task-title-wrap">
-                          <div className="task-title">{item.name}</div>
-                          <div className="task-prompt">{item.description}</div>
-                        </div>
-                        <span className={`badge ${item.installed ? 'badge-ok' : 'badge-warn'}`}>
-                          {item.installed ? '已下载' : '线上'}
-                        </span>
+                    <div key={item.id} className="gallery-card">
+                      <div className="gallery-media" style={{ aspectRatio: '16 / 9' }}>
+                        {item.previewUrl ? (
+                          <img
+                            src={item.previewUrl}
+                            alt={item.name}
+                            onClick={() => onPreviewImage({ url: item.previewUrl!, title: item.name, prompt: triggerText || item.description })}
+                          />
+                        ) : (
+                          <div className="lora-cover-placeholder">
+                            <span className="lora-cover-badge">{item.source === 'civitai' ? 'Civitai' : 'Hugging Face'}</span>
+                            <div className="lora-cover-title">{item.name}</div>
+                          </div>
+                        )}
                       </div>
-                      {job && job.status === 'downloading' && (
-                        <div>
-                          <div className="task-progress-row">
-                            <span>下载中... {formatMB(job.downloadedBytes)} / {formatMB(job.totalBytes)}</span>
-                            <span>{formatMB(job.speedBytesPerSec)}/s</span>
-                          </div>
-                          <div className="progress-track" style={{ marginTop: 4 }}>
-                            <div className="progress-fill" style={{ width: `${pct}%` }} />
-                          </div>
+                      <div className="gallery-body">
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                          <span className="badge badge-info">{item.source === 'civitai' ? 'Civitai' : 'Hugging Face'}</span>
+                          <span className={`badge ${item.installed ? 'badge-ok' : 'badge-warn'}`}>
+                            {item.installed ? '已下载' : '线上'}
+                          </span>
                         </div>
-                      )}
-                      {job?.error && <div style={{ fontSize: 12, color: 'var(--err)' }}>{job.error}</div>}
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        {!item.installed && job?.status !== 'downloading' && (
-                          <button type="button" className="btn btn-sm btn-primary" onClick={() => startOnlineDownload(item)}>
-                            一键下载
-                          </button>
+                        <div className="lora-card-title" title={item.name}>{item.name}</div>
+                        <div className="lora-card-desc" title={item.description}>{item.description}</div>
+                        {job && job.status === 'downloading' && (
+                          <div>
+                            <div className="task-progress-row">
+                              <span>{formatMB(job.downloadedBytes)} / {formatMB(job.totalBytes)}</span>
+                              <span>{formatMB(job.speedBytesPerSec)}/s</span>
+                            </div>
+                            <div className="progress-track" style={{ marginTop: 4 }}>
+                              <div className="progress-fill" style={{ width: `${pct}%` }} />
+                            </div>
+                          </div>
                         )}
-                        {job?.status === 'downloading' && (
-                          <button type="button" className="btn btn-sm btn-danger" onClick={() => api.cancelOnlineLora(item.id)}>
-                            取消
-                          </button>
-                        )}
-                        {item.installed && item.installedRelPath && (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-primary"
-                            onClick={() =>
-                              onUseInStudio({
-                                engine: item.engine,
-                                file: item.installedRelPath!,
-                                strength: item.recommendedStrength
-                              })
-                            }
-                          >
-                            去创作台使用
-                          </button>
-                        )}
-                        <a className="btn btn-sm" href={item.guideUrl} target="_blank" rel="noreferrer">
-                          查看仓库 ↗
-                        </a>
+                        {job?.error && <div style={{ fontSize: 12, color: 'var(--err)' }}>{job.error}</div>}
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 'auto', paddingTop: 6 }}>
+                          {!item.installed && job?.status !== 'downloading' && (
+                            <button type="button" className="btn btn-sm btn-primary" onClick={() => startOnlineDownload(item)}>
+                              一键下载
+                            </button>
+                          )}
+                          {job?.status === 'downloading' && (
+                            <button type="button" className="btn btn-sm btn-danger" onClick={() => api.cancelOnlineLora(item.id)}>
+                              取消
+                            </button>
+                          )}
+                          {item.installed && item.installedRelPath && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary"
+                              onClick={() =>
+                                onUseInStudio({
+                                  engine: item.engine,
+                                  file: item.installedRelPath!,
+                                  strength: item.recommendedStrength,
+                                  triggerWords: item.triggerWords
+                                })
+                              }
+                            >
+                              去创作台使用
+                            </button>
+                          )}
+                          <a className="btn btn-sm" href={item.guideUrl} target="_blank" rel="noreferrer">
+                            原页 ↗
+                          </a>
+                          {triggerText && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => setTriggerModal({ title: item.name, text: triggerText })}
+                            >
+                              触发词
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   )
@@ -347,11 +398,11 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
             <div className="card-header">
               <div>
                 <h3 className="card-title">{engine.toUpperCase()} · 精选画风与功能 LoRA 推荐清单</h3>
-                <p className="card-sub">已核实官方 Hugging Face 直链，支持一键下载（自动保存触发词）或手动下载</p>
+                <p className="card-sub">已核实官方直链，支持一键下载（自动保存触发词）或跳转官方页</p>
               </div>
             </div>
             {curated.length === 0 ? (
-              <p className="card-sub">当前引擎暂无内置推荐项，可直接使用上方搜索框实时检索 Hugging Face 线上 LoRA。</p>
+              <p className="card-sub">当前引擎暂无内置推荐项，可直接使用上方搜索框检索 Civitai 或 Hugging Face 线上 LoRA。</p>
             ) : (
               <div className="asset-grid">
                 {curated.map((item) => {
@@ -368,7 +419,7 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                           {item.installed ? '已安装' : item.category}
                         </span>
                       </div>
-                      <div style={{ fontSize: 12, color: 'var(--text-dim)', lineHeight: 1.45 }}>{item.description}</div>
+                      <div className="lora-card-desc">{item.description}</div>
                       {item.triggerWords && item.triggerWords.length > 0 && (
                         <div style={{ fontSize: 11.5, color: 'var(--accent)' }}>
                           推荐触发词：{item.triggerWords.join(', ')}
@@ -377,7 +428,7 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                       {job && job.status === 'downloading' && (
                         <div>
                           <div className="task-progress-row">
-                            <span>下载中... {formatMB(job.downloadedBytes)} / {formatMB(job.totalBytes)}</span>
+                            <span>{formatMB(job.downloadedBytes)} / {formatMB(job.totalBytes)}</span>
                             <span>{formatMB(job.speedBytesPerSec)}/s</span>
                           </div>
                           <div className="progress-track" style={{ marginTop: 4 }}>
@@ -422,6 +473,36 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                 })}
               </div>
             )}
+          </div>
+        </div>
+      )}
+      {triggerModal && (
+        <div className="modal-backdrop" onClick={() => setTriggerModal(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header" style={{ marginBottom: 12 }}>
+              <div>
+                <h3 className="card-title">{triggerModal.title}</h3>
+                <p className="card-sub">LoRA 完整触发词</p>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(triggerModal.text)
+                    onToast('已复制完整触发词！')
+                  }}
+                >
+                  一键复制
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => setTriggerModal(null)}>
+                  关闭
+                </button>
+              </div>
+            </div>
+            <div className="log-box" style={{ maxHeight: 360, fontSize: 12.5, color: 'var(--text)' }}>
+              {triggerModal.text}
+            </div>
           </div>
         </div>
       )}

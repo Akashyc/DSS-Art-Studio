@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react'
 import { api } from '../api'
 import type { ArtworkVersion } from '../types'
+import { exportComparisonCollage } from '../utils/collage'
 import type { LightboxImage } from './ImageLightbox'
 import type { ChainedInput } from './StudioPanel'
 
 interface GalleryPanelProps {
   items: ArtworkVersion[]
   onChain: (input: ChainedInput) => void
+  onReplay: (version: ArtworkVersion) => void
   onRefresh: () => Promise<void>
   onToast: (msg: string) => void
   onPreviewImage: (img: LightboxImage) => void
@@ -15,6 +17,7 @@ interface GalleryPanelProps {
 export const GalleryPanel: React.FC<GalleryPanelProps> = ({
   items,
   onChain,
+  onReplay,
   onRefresh,
   onToast,
   onPreviewImage
@@ -22,6 +25,8 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
   const [outputDir, setOutputDir] = useState('')
   const [defaultDir, setDefaultDir] = useState('')
   const [savingDir, setSavingDir] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [exportingCollage, setExportingCollage] = useState(false)
 
   useEffect(() => {
     void api
@@ -47,18 +52,51 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
     }
   }
 
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id)
+      if (prev.length >= 4) {
+        onToast('对比拼图最多勾选 4 张图片。')
+        return prev
+      }
+      return [...prev, id]
+    })
+  }
+
+  const handleExportCollage = async () => {
+    const picked = items.filter((i) => selectedIds.includes(i.id))
+    setExportingCollage(true)
+    try {
+      await exportComparisonCollage(picked)
+      onToast(`已导出 ${picked.length} 图对比拼图 PNG！`)
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : String(e))
+    } finally {
+      setExportingCollage(false)
+    }
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      {/* 输出目录配置栏 */}
       <div className="card">
         <div className="card-header" style={{ marginBottom: 12 }}>
           <div>
-            <h2 className="card-title">作品输出目录设置</h2>
+            <h2 className="card-title">作品输出目录与对比拼图</h2>
             <p className="card-sub">
-              每次生成的图片、视频与参数元数据（meta.json）都会按独立版本文件夹保存在此目录下。
+              勾选 2–4 张图片可一键合成带参数水印的对比大图；点击任意作品「复现参数」可将整套参数带回创作台。
             </p>
           </div>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {selectedIds.length >= 2 && (
+              <button type="button" className="btn btn-sm btn-primary" disabled={exportingCollage} onClick={handleExportCollage}>
+                {exportingCollage ? '拼图合成中...' : `导出 ${selectedIds.length} 图对比拼图 PNG`}
+              </button>
+            )}
+            {selectedIds.length > 0 && (
+              <button type="button" className="btn btn-sm" onClick={() => setSelectedIds([])}>
+                取消勾选 ({selectedIds.length})
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-sm"
@@ -108,23 +146,34 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
         <div className="gallery-grid">
           {items.map((item) => {
             const mediaUrl = `/files/outputs/${item.relativePath}`
+            const isSelected = selectedIds.includes(item.id)
             return (
-              <div key={item.id} className="gallery-card">
+              <div key={item.id} className="gallery-card" style={isSelected ? { borderColor: 'var(--accent)', boxShadow: '0 0 0 1px var(--accent)' } : undefined}>
                 <div className="gallery-media">
                   {item.mediaType === 'image' ? (
-                    <img
-                      src={mediaUrl}
-                      alt={item.id}
-                      title="点击全屏放大查看"
-                      onClick={() =>
-                        onPreviewImage({
-                          url: mediaUrl,
-                          title: `${item.engine.toUpperCase()} · ${item.mode} · ${item.id}`,
-                          prompt: item.prompt,
-                          downloadName: item.filename
-                        })
-                      }
-                    />
+                    <>
+                      <img
+                        src={mediaUrl}
+                        alt={item.id}
+                        title="点击全屏放大查看"
+                        onClick={() =>
+                          onPreviewImage({
+                            url: mediaUrl,
+                            title: `${item.engine.toUpperCase()} · ${item.mode} · ${item.id}`,
+                            prompt: item.prompt,
+                            downloadName: item.filename
+                          })
+                        }
+                      />
+                      <button
+                        type="button"
+                        className={`fav-star-btn ${isSelected ? 'active' : ''}`}
+                        title={isSelected ? '取消对比勾选' : '勾选加入 2–4 图对比拼图'}
+                        onClick={() => toggleSelect(item.id)}
+                      >
+                        {isSelected ? '✓' : '+'}
+                      </button>
+                    </>
                   ) : (
                     <video src={mediaUrl} controls playsInline />
                   )}
@@ -141,27 +190,16 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                   <div className="gallery-prompt" title={item.prompt}>
                     {item.prompt || '（超分辨率放大成品）'}
                   </div>
-                  <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                  <div className="mono lora-card-path" title={item.id}>
                     {item.id}
                     {item.sourceVersionId ? ` ← ${item.sourceVersionId}` : ''}
                   </div>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 'auto', paddingTop: 6 }}>
+                    <button type="button" className="btn btn-sm btn-primary" onClick={() => onReplay(item)}>
+                      复现参数
+                    </button>
                     {item.mediaType === 'image' && (
                       <>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() =>
-                            onPreviewImage({
-                              url: mediaUrl,
-                              title: `${item.engine.toUpperCase()} · ${item.id}`,
-                              prompt: item.prompt,
-                              downloadName: item.filename
-                            })
-                          }
-                        >
-                          放大
-                        </button>
                         <button
                           type="button"
                           className="btn btn-sm"
@@ -220,6 +258,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                       onClick={async () => {
                         if (!window.confirm(`确认删除作品版本 ${item.id}？`)) return
                         await api.deleteGalleryItem(item.id)
+                        setSelectedIds((prev) => prev.filter((x) => x !== item.id))
                         await onRefresh()
                         onToast(`已删除版本 ${item.id}`)
                       }}

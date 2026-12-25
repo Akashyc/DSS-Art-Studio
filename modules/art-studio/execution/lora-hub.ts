@@ -24,9 +24,10 @@ export interface OnlineLoraItem {
   recommendedStrength: number
   installed: boolean
   installedRelPath?: string
+  previewUrl?: string
   downloadsCount?: number
   likes?: number
-  source: 'curated' | 'huggingface'
+  source: 'curated' | 'huggingface' | 'civitai'
 }
 
 export interface LoraDownloadJob {
@@ -235,6 +236,82 @@ export async function searchHuggingFaceLoras(engine: EngineId, keyword?: string)
   return results
 }
 
+const DEFAULT_CIVITAI_QUERY: Record<EngineId, string> = {
+  krea2: 'krea',
+  moss: 'moss',
+  tela: 'minimax'
+}
+
+export async function searchCivitaiLoras(engine: EngineId, keyword?: string): Promise<OnlineLoraItem[]> {
+  const q = keyword?.trim() ? `${DEFAULT_CIVITAI_QUERY[engine]} ${keyword.trim()}` : DEFAULT_CIVITAI_QUERY[engine]
+  const apiUrl = `https://civitai.com/api/v1/models?types=LORA&sort=Most%20Downloaded&limit=18&query=${encodeURIComponent(q)}`
+  const res = await fetchJsonWithProxy<{
+    items?: Array<{
+      id: number
+      name: string
+      stats?: { downloadCount?: number; thumbsUpCount?: number }
+      modelVersions?: Array<{
+        id: number
+        name?: string
+        trainedWords?: string[]
+        images?: Array<{ url?: string; nsfwLevel?: number }>
+        files?: Array<{ name?: string; downloadUrl?: string; primary?: boolean }>
+      }>
+    }>
+  }>(apiUrl)
+
+  const results: OnlineLoraItem[] = []
+  for (const m of res.items || []) {
+    const ver = m.modelVersions?.[0]
+    if (!ver) continue
+    const file = ver.files?.find((f) => f.primary && f.name?.toLowerCase().endsWith('.safetensors'))
+      || ver.files?.find((f) => f.name?.toLowerCase().endsWith('.safetensors'))
+    if (!file?.name || !file?.downloadUrl) continue
+
+    const safeName = path.basename(file.name)
+    const installedRel = findInstalledLora(engine, safeName, '线上下载')
+    const coverImg = ver.images?.find((img) => img.url && (!img.nsfwLevel || img.nsfwLevel <= 2)) || ver.images?.[0]
+    results.push({
+      id: `civitai:${m.id}:${ver.id}`,
+      engine,
+      name: m.name,
+      category: 'Civitai',
+      repo: `civitai.com/models/${m.id}`,
+      filename: safeName,
+      targetSubdir: '线上下载',
+      url: file.downloadUrl,
+      guideUrl: `https://civitai.com/models/${m.id}`,
+      triggerWords: (ver.trainedWords || []).filter(Boolean).slice(0, 6),
+      description: `Civitai 社区 LoRA · 👍 ${m.stats?.thumbsUpCount ?? 0} · ⬇ ${m.stats?.downloadCount ?? 0}`,
+      recommendedStrength: 0.8,
+      installed: Boolean(installedRel),
+      installedRelPath: installedRel,
+      previewUrl: coverImg?.url,
+      likes: m.stats?.thumbsUpCount ?? 0,
+      downloadsCount: m.stats?.downloadCount ?? 0,
+      source: 'civitai'
+    })
+  }
+  return results
+}
+
+export async function searchOnlineLorasMulti(
+  engine: EngineId,
+  keyword: string,
+  source: 'all' | 'civitai' | 'huggingface' = 'all'
+): Promise<OnlineLoraItem[]> {
+  if (source === 'civitai') return searchCivitaiLoras(engine, keyword)
+  if (source === 'huggingface') return searchHuggingFaceLoras(engine, keyword)
+  const [civ, hf] = await Promise.allSettled([
+    searchCivitaiLoras(engine, keyword),
+    searchHuggingFaceLoras(engine, keyword)
+  ])
+  const out: OnlineLoraItem[] = []
+  if (civ.status === 'fulfilled') out.push(...civ.value)
+  if (hf.status === 'fulfilled') out.push(...hf.value)
+  return out
+}
+
 class LoraDownloadManager extends EventEmitter {
   private jobs = new Map<string, LoraDownloadJob>()
   private controllers = new Map<string, AbortController>()
@@ -250,11 +327,13 @@ class LoraDownloadManager extends EventEmitter {
     filename: string
     targetSubdir?: string
     triggerWords?: string[]
+    previewUrl?: string
   }): LoraDownloadJob {
-    // Only allow downloading safetensors from Hugging Face or hf-mirror
+    // Allow downloading safetensors from Hugging Face, hf-mirror, or Civitai
     const parsed = new URL(opts.url)
-    if (!['huggingface.co', 'hf-mirror.com'].includes(parsed.hostname.toLowerCase())) {
-      throw new Error('线上 LoRA 下载仅允许访问 huggingface.co 或 hf-mirror.com 官方地址。')
+    const allowedHosts = ['huggingface.co', 'hf-mirror.com', 'civitai.com']
+    if (!allowedHosts.includes(parsed.hostname.toLowerCase())) {
+      throw new Error('线上 LoRA 下载仅允许访问 huggingface.co、hf-mirror.com 或 civitai.com 官方地址。')
     }
     const safeName = path.basename(opts.filename).replace(/[<>:"/\\|?*]/g, '_')
     if (!safeName.toLowerCase().endsWith('.safetensors')) {
@@ -283,7 +362,7 @@ class LoraDownloadManager extends EventEmitter {
     this.controllers.set(opts.id, controller)
     this.emit('update', job)
 
-    void this.runDownload(job, opts.url, destDir, destFile, opts.triggerWords, controller.signal)
+    void this.runDownload(job, opts.url, destDir, destFile, opts.triggerWords, opts.previewUrl, controller.signal)
     return job
   }
 
@@ -298,6 +377,7 @@ class LoraDownloadManager extends EventEmitter {
     destDir: string,
     destFile: string,
     triggerWords: string[] | undefined,
+    previewUrl: string | undefined,
     signal: AbortSignal
   ) {
     const partPath = `${destFile}.dss-part`
@@ -362,6 +442,25 @@ class LoraDownloadManager extends EventEmitter {
         const txtFile = destFile.replace(/\.safetensors$/i, '.txt')
         if (!fs.existsSync(txtFile)) {
           fs.writeFileSync(txtFile, triggerWords.join(', '), 'utf-8')
+        }
+      }
+      // Best-effort download of preview cover image alongside the LoRA
+      if (previewUrl && /^https?:\/\//i.test(previewUrl)) {
+        try {
+          const imgCtrl = new AbortController()
+          const imgTimer = setTimeout(() => imgCtrl.abort(), 12000)
+          const imgRes = await openGetStream(previewUrl, {}, proxy, imgCtrl.signal)
+          const ct = String(imgRes.headers['content-type'] || '')
+          const ext = ct.includes('png') ? '.png' : ct.includes('webp') ? '.webp' : '.jpg'
+          const imgPath = destFile.replace(/\.safetensors$/i, ext)
+          const imgChunks: Buffer[] = []
+          for await (const c of imgRes) imgChunks.push(c as Buffer)
+          clearTimeout(imgTimer)
+          if (imgChunks.length > 0) {
+            fs.writeFileSync(imgPath, Buffer.concat(imgChunks))
+          }
+        } catch {
+          // ignore preview fetch errors
         }
       }
       job.status = 'completed'

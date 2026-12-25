@@ -623,6 +623,64 @@ a:hover {
   margin-bottom: 8px;
 }
 
+.lora-row-ext {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) 82px 30px 30px 32px;
+  gap: 6px;
+  align-items: center;
+}
+
+.fav-star-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(10, 14, 24, 0.72);
+  color: #e2e8f0;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  backdrop-filter: blur(8px);
+  transition: all 0.14s ease;
+}
+
+.fav-star-btn:hover {
+  transform: scale(1.06);
+  background: rgba(15, 23, 42, 0.9);
+}
+
+.fav-star-btn.active {
+  background: var(--accent-grad);
+  color: #ffffff;
+  border-color: transparent;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background: rgba(5, 7, 13, 0.72);
+  backdrop-filter: blur(10px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 640px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 20px 22px;
+  box-shadow: var(--shadow);
+}
+
 /* 任务队列卡片（杜绝挤压，默认进度条） */
 .task-list {
   display: flex;

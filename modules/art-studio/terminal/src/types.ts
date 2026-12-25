@@ -79,9 +79,33 @@ export interface OnlineLoraItem {
   recommendedStrength: number
   installed: boolean
   installedRelPath?: string
+  previewUrl?: string
   downloadsCount?: number
   likes?: number
-  source: 'curated' | 'huggingface'
+  source: 'curated' | 'huggingface' | 'civitai'
+}
+
+export interface StudioRecipe {
+  id: string
+  name: string
+  createdAt: string
+  engine: EngineId
+  mode: TaskMode
+  presetId?: string
+  diffusionFile?: string
+  textEncoderFile?: string
+  vaeFile?: string
+  width: number
+  height: number
+  steps: number
+  cfg: number
+  frames?: number
+  denoise?: number
+  audioMode?: 'off' | 'sync' | 'keep'
+  loras: Array<{ file: string; strength: number; enabled?: boolean }>
+  promptTemplate?: string
+  coverUrl?: string
+  note?: string
 }
 
 export interface LoraDownloadJob {

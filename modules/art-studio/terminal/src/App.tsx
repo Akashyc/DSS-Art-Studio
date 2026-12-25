@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from './api'
 import { AgentMcpPanel } from './components/AgentMcpPanel'
 import { AssetLibrary } from './components/AssetLibrary'
@@ -12,9 +12,11 @@ import type {
   DownloadState,
   HardwareProfile,
   LoraDownloadJob,
+  StudioRecipe,
   StudioTask,
   SystemResources
 } from './types'
+import { playCompletionChime } from './utils/sound'
 
 type TabId = 'studio' | 'loras' | 'assets' | 'gallery' | 'mcp'
 type ThemeMode = 'dark' | 'light'
@@ -57,13 +59,25 @@ export const App: React.FC = () => {
     const saved = window.localStorage.getItem('dss-art-studio-theme')
     return saved === 'light' ? 'light' : 'dark'
   })
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    return window.localStorage.getItem('dss-art-studio-sound') !== 'off'
+  })
+  const soundRef = useRef(soundEnabled)
+  useEffect(() => {
+    soundRef.current = soundEnabled
+    window.localStorage.setItem('dss-art-studio-sound', soundEnabled ? 'on' : 'off')
+  }, [soundEnabled])
+
   const [inventory, setInventory] = useState<AssetInventoryResponse | null>(null)
   const [hardware, setHardware] = useState<{ active: HardwareProfile; profiles: HardwareProfile[] } | null>(null)
   const [resources, setResources] = useState<SystemResources | null>(null)
   const [tasks, setTasks] = useState<StudioTask[]>([])
   const [gallery, setGallery] = useState<ArtworkVersion[]>([])
+  const [favorites, setFavorites] = useState<string[]>([])
+  const [recipes, setRecipes] = useState<StudioRecipe[]>([])
   const [chainedInput, setChainedInput] = useState<ChainedInput | null>(null)
   const [pendingLora, setPendingLora] = useState<UseLoraPayload | null>(null)
+  const [replayVersion, setReplayVersion] = useState<ArtworkVersion | null>(null)
   const [loraDownloads, setLoraDownloads] = useState<LoraDownloadJob[]>([])
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null)
   const [toast, setToast] = useState<string>('')
@@ -79,16 +93,20 @@ export const App: React.FC = () => {
   }, [])
 
   const loadAll = useCallback(async () => {
-    const [inv, hw, t, g] = await Promise.all([
+    const [inv, hw, t, g, favs, rcps] = await Promise.all([
       api.getAssets(),
       api.getHardware(),
       api.listTasks(),
-      api.listGallery()
+      api.listGallery(),
+      api.getFavoriteLoras().catch(() => [] as string[]),
+      api.listRecipes().catch(() => [] as StudioRecipe[])
     ])
     setInventory(inv)
     setHardware(hw)
     setTasks(t)
     setGallery(g)
+    setFavorites(favs)
+    setRecipes(rcps)
   }, [])
 
   useEffect(() => {
@@ -133,6 +151,9 @@ export const App: React.FC = () => {
     es.addEventListener('gallery', (e) => {
       const version = JSON.parse((e as MessageEvent).data) as ArtworkVersion
       setGallery((prev) => [version, ...prev.filter((x) => x.id !== version.id)])
+      if (soundRef.current) {
+        playCompletionChime()
+      }
     })
 
     return () => {
@@ -202,6 +223,21 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="theme-toggle"
+            title={soundEnabled ? '任务完成提示音：已开启（点击静音）' : '任务完成提示音：已静音（点击开启）'}
+            onClick={() => {
+              setSoundEnabled((v) => {
+                const next = !v
+                if (next) playCompletionChime()
+                return next
+              })
+            }}
+          >
+            {soundEnabled ? '🔔' : '🔕'}
+          </button>
+
+          <button
+            type="button"
+            className="theme-toggle"
             title={theme === 'dark' ? '切换到亮色模式' : '切换到暗色模式'}
             onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
           >
@@ -217,10 +253,15 @@ export const App: React.FC = () => {
               inventory={inventory}
               hardware={hardware?.active || null}
               tasks={tasks}
+              favorites={favorites}
+              recipes={recipes}
+              onRefreshRecipes={async () => setRecipes(await api.listRecipes())}
               chainedInput={chainedInput}
               onConsumeChained={() => setChainedInput(null)}
               pendingLora={pendingLora}
               onConsumeLora={() => setPendingLora(null)}
+              replayVersion={replayVersion}
+              onConsumeReplay={() => setReplayVersion(null)}
               onToast={showToast}
               onGoAssets={() => setTab('assets')}
               onPreviewImage={setLightboxImage}
@@ -230,6 +271,11 @@ export const App: React.FC = () => {
             <LoraCenterPanel
               inventory={inventory}
               loraDownloads={loraDownloads}
+              favorites={favorites}
+              onToggleFavorite={async (key) => {
+                const next = await api.toggleFavoriteLora(key)
+                setFavorites(next)
+              }}
               onRefresh={async () => {
                 const inv = await api.scanAssets()
                 setInventory((prev) => ({ ...inv, proxy: prev?.proxy || { proxy: '', useHfMirror: false } }))
@@ -263,6 +309,11 @@ export const App: React.FC = () => {
                 setChainedInput(input)
                 setTab('studio')
                 showToast(`已将作品 ${input.sourceVersionId} 送入创作台！`)
+              }}
+              onReplay={(version) => {
+                setReplayVersion(version)
+                setTab('studio')
+                showToast(`已复现作品 ${version.id} 的全部创作参数！`)
               }}
               onRefresh={async () => setGallery(await api.listGallery())}
               onToast={showToast}

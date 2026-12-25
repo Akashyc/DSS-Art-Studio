@@ -24,8 +24,17 @@ import {
 import {
   listCuratedOnlineLoras,
   loraDownloader,
-  searchHuggingFaceLoras
+  searchOnlineLorasMulti
 } from '../execution/lora-hub.js'
+import {
+  deleteRecipe,
+  importRecipes,
+  listFavoriteLoras,
+  listRecipes,
+  saveRecipe,
+  toggleFavoriteLora,
+  type StudioRecipe
+} from '../execution/recipes.js'
 import { taskQueue } from '../execution/queue.js'
 import { sampleSystemResources } from '../execution/resources.js'
 import {
@@ -339,7 +348,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/api/loras/search') {
       const eng = (url.searchParams.get('engine') || 'krea2') as EngineId
       const q = url.searchParams.get('q') || ''
-      const items = await searchHuggingFaceLoras(eng, q)
+      const src = (url.searchParams.get('source') || 'all') as 'all' | 'civitai' | 'huggingface'
+      const items = await searchOnlineLorasMulti(eng, q, src)
       return sendJson(res, 200, { items, downloads: loraDownloader.list() })
     }
     if (req.method === 'POST' && pathname === '/api/loras/download') {
@@ -350,6 +360,7 @@ const server = http.createServer(async (req, res) => {
         filename: string
         targetSubdir?: string
         triggerWords?: string[]
+        previewUrl?: string
       }>(req)
       const job = loraDownloader.startDownload(body)
       return sendJson(res, 200, job)
@@ -358,6 +369,30 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody<{ id: string }>(req)
       loraDownloader.cancel(body.id)
       return sendJson(res, 200, { ok: true })
+    }
+    if (req.method === 'GET' && pathname === '/api/loras/favorites') {
+      return sendJson(res, 200, listFavoriteLoras())
+    }
+    if (req.method === 'POST' && pathname === '/api/loras/favorites/toggle') {
+      const body = await readJsonBody<{ key: string }>(req)
+      return sendJson(res, 200, toggleFavoriteLora(body.key))
+    }
+
+    // Recipes
+    if (req.method === 'GET' && pathname === '/api/recipes') {
+      return sendJson(res, 200, listRecipes())
+    }
+    if (req.method === 'POST' && pathname === '/api/recipes') {
+      const body = await readJsonBody<Omit<StudioRecipe, 'id' | 'createdAt'> & { id?: string }>(req)
+      return sendJson(res, 200, saveRecipe(body))
+    }
+    if (req.method === 'POST' && pathname === '/api/recipes/import') {
+      const body = await readJsonBody<{ recipes: StudioRecipe[] }>(req)
+      return sendJson(res, 200, importRecipes(Array.isArray(body.recipes) ? body.recipes : []))
+    }
+    if (req.method === 'DELETE' && pathname.startsWith('/api/recipes/')) {
+      const id = pathname.slice('/api/recipes/'.length)
+      return sendJson(res, 200, { ok: deleteRecipe(id) })
     }
 
     // Safe static file serving for outputs, inputs, and LoRA preview images

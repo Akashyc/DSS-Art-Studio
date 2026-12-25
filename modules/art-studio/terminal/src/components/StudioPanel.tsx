@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
 import type {
+  ArtworkVersion,
   AssetInventoryResponse,
   EngineId,
   HardwareProfile,
+  StudioRecipe,
   StudioTask,
   TaskMode
 } from '../types'
@@ -24,10 +26,15 @@ interface StudioPanelProps {
   inventory: AssetInventoryResponse | null
   hardware: HardwareProfile | null
   tasks: StudioTask[]
+  favorites: string[]
+  recipes: StudioRecipe[]
+  onRefreshRecipes: () => Promise<void>
   chainedInput: ChainedInput | null
   onConsumeChained: () => void
   pendingLora: UseLoraPayload | null
   onConsumeLora: () => void
+  replayVersion: ArtworkVersion | null
+  onConsumeReplay: () => void
   onToast: (msg: string) => void
   onGoAssets: () => void
   onPreviewImage: (img: LightboxImage) => void
@@ -67,10 +74,15 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   inventory,
   hardware,
   tasks,
+  favorites,
+  recipes,
+  onRefreshRecipes,
   chainedInput,
   onConsumeChained,
   pendingLora,
   onConsumeLora,
+  replayVersion,
+  onConsumeReplay,
   onToast,
   onGoAssets,
   onPreviewImage
@@ -83,7 +95,12 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   const [diffusionFile, setDiffusionFile] = useState('')
   const [textEncoderFile, setTextEncoderFile] = useState('')
   const [vaeFile, setVaeFile] = useState('')
-  const [loras, setLoras] = useState<Array<{ file: string; strength: number }>>([])
+  const [loras, setLoras] = useState<Array<{ file: string; strength: number; enabled?: boolean }>>([])
+  const [showBatch, setShowBatch] = useState(false)
+  const [batchType, setBatchType] = useState<'lora-strength' | 'steps'>('lora-strength')
+  const [batchValues, setBatchValues] = useState('0.4, 0.75, 1.1')
+  const [showRecipes, setShowRecipes] = useState(false)
+  const [recipeName, setRecipeName] = useState('')
 
   const [prompt, setPrompt] = useState('一间雨夜书店，橱窗里留着一盏温暖的台灯，窗台上趴着一只橘色小猫，电影级柔和光影')
   const [negativePrompt, setNegativePrompt] = useState('')
@@ -227,7 +244,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     setEngine(pendingLora.engine)
     setLoras((prev) => {
       if (prev.some((x) => x.file === pendingLora.file)) return prev
-      return [...prev, { file: pendingLora.file, strength: pendingLora.strength }]
+      return [...prev, { file: pendingLora.file, strength: pendingLora.strength, enabled: true }]
     })
     if (pendingLora.triggerWords && pendingLora.triggerWords.length > 0) {
       const tw = pendingLora.triggerWords[0]
@@ -236,15 +253,169 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     onConsumeLora()
   }, [pendingLora])
 
+  // Receive full parameter replay from Gallery
+  useEffect(() => {
+    if (!replayVersion) return
+    const p = replayVersion.params as Record<string, unknown>
+    setEngine(replayVersion.engine)
+    setMode(replayVersion.mode)
+    setPrompt(replayVersion.prompt || String(p.prompt || ''))
+    if (typeof p.negativePrompt === 'string') setNegativePrompt(p.negativePrompt)
+    if (typeof p.width === 'number') setWidth(p.width)
+    if (typeof p.height === 'number') setHeight(p.height)
+    if (typeof p.steps === 'number') setSteps(p.steps)
+    if (typeof p.cfg === 'number') setCfg(p.cfg)
+    if (typeof p.seed === 'number') setSeed(p.seed)
+    if (typeof p.frames === 'number') setFrames(p.frames)
+    if (typeof p.denoise === 'number') setDenoise(p.denoise)
+    if (typeof p.diffusionFile === 'string') setDiffusionFile(p.diffusionFile)
+    if (typeof p.textEncoderFile === 'string') setTextEncoderFile(p.textEncoderFile)
+    if (typeof p.vaeFile === 'string') setVaeFile(p.vaeFile)
+    if (Array.isArray(p.loras)) {
+      setLoras(
+        (p.loras as Array<{ file: string; strength: number }>).map((l) => ({
+          file: l.file,
+          strength: l.strength,
+          enabled: true
+        }))
+      )
+    }
+    setPairingMode(p.presetId && p.presetId !== 'custom' ? 'recommended' : 'custom')
+    if (typeof p.presetId === 'string' && p.presetId !== 'custom') setSelectedPresetId(p.presetId)
+    onConsumeReplay()
+  }, [replayVersion])
+
   const groupedLoras = useMemo(() => {
-    const groups = new Map<string, typeof localModels extends undefined ? never : NonNullable<typeof localModels>['loras']>()
+    const favSet = new Set(favorites)
+    const favs: NonNullable<typeof localModels>['loras'] = []
+    const groups = new Map<string, NonNullable<typeof localModels>['loras']>()
     for (const f of localModels?.loras || []) {
+      if (favSet.has(`${engine}:${f.filename}`)) {
+        favs.push(f)
+      }
       const cat = f.category || '未分类'
       if (!groups.has(cat)) groups.set(cat, [])
       groups.get(cat)!.push(f)
     }
-    return Array.from(groups.entries())
-  }, [localModels?.loras])
+    const entries = Array.from(groups.entries())
+    if (favs.length > 0) entries.unshift(['★ 已收藏', favs])
+    return entries
+  }, [localModels?.loras, favorites, engine])
+
+  const applyRecipe = (r: StudioRecipe) => {
+    setEngine(r.engine)
+    setMode(r.mode)
+    setWidth(r.width)
+    setHeight(r.height)
+    setSteps(r.steps)
+    setCfg(r.cfg)
+    if (r.frames) setFrames(r.frames)
+    if (r.denoise) setDenoise(r.denoise)
+    if (r.audioMode) setAudioMode(r.audioMode)
+    if (r.diffusionFile) setDiffusionFile(r.diffusionFile)
+    if (r.textEncoderFile) setTextEncoderFile(r.textEncoderFile)
+    if (r.vaeFile) setVaeFile(r.vaeFile)
+    setLoras((r.loras || []).map((l) => ({ file: l.file, strength: l.strength, enabled: l.enabled !== false })))
+    if (r.promptTemplate) setPrompt(r.promptTemplate)
+    setPairingMode(r.presetId && r.presetId !== 'custom' ? 'recommended' : 'custom')
+    onToast(`已载入配方：${r.name}`)
+  }
+
+  const handleSaveRecipe = async () => {
+    const name = recipeName.trim() || `${engine.toUpperCase()} 配方 ${new Date().toLocaleTimeString()}`
+    try {
+      await api.saveRecipe({
+        name,
+        engine,
+        mode,
+        presetId: pairingMode === 'recommended' ? selectedPresetId : 'custom',
+        diffusionFile: diffusionFile || undefined,
+        textEncoderFile: textEncoderFile || undefined,
+        vaeFile: vaeFile || undefined,
+        width,
+        height,
+        steps,
+        cfg,
+        frames,
+        denoise,
+        audioMode,
+        loras,
+        promptTemplate: prompt
+      })
+      setRecipeName('')
+      await onRefreshRecipes()
+      onToast(`已保存配方「${name}」！`)
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  const handleExportRecipes = () => {
+    const blob = new Blob([JSON.stringify(recipes, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `dss-art-recipes-${Date.now()}.recipe.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const handleBatchSubmit = async () => {
+    const vals = batchValues
+      .split(/[,，\s]+/)
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isFinite(n))
+      .slice(0, 5)
+    if (vals.length < 2) {
+      onToast('请输入至少 2 个对照数值（用逗号分隔，例如 0.4, 0.75, 1.1）')
+      return
+    }
+    const fixedSeed = seed > 0 ? seed : Math.floor(Math.random() * 2147483647)
+    setSeed(fixedSeed)
+    setSubmitting(true)
+    try {
+      const activeLoras = loras.filter((l) => l.file && l.enabled !== false)
+      if (batchType === 'lora-strength' && activeLoras.length === 0) {
+        onToast('请先添加并启用至少 1 个 LoRA 再做强度对照批测。')
+        return
+      }
+      for (const v of vals) {
+        const nextLoras =
+          batchType === 'lora-strength'
+            ? activeLoras.map((l, idx) => (idx === 0 ? { file: l.file, strength: v } : { file: l.file, strength: l.strength }))
+            : activeLoras.map((l) => ({ file: l.file, strength: l.strength }))
+        await api.submitTask({
+          engine,
+          mode,
+          prompt,
+          negativePrompt,
+          width,
+          height,
+          steps: batchType === 'steps' ? Math.max(1, Math.round(v)) : steps,
+          cfg,
+          seed: fixedSeed,
+          frames,
+          denoise,
+          audioMode,
+          presetId: pairingMode === 'recommended' ? selectedPresetId : 'custom',
+          diffusionFile: diffusionFile || undefined,
+          textEncoderFile: textEncoderFile || undefined,
+          vaeFile: vaeFile || undefined,
+          loras: nextLoras,
+          canvasPath: canvasInput?.path,
+          maskPath: maskPath || undefined,
+          firstFramePath: firstFrame?.path,
+          lastFramePath: lastFrame?.path,
+          refPaths: refInputs.map((r) => r.path)
+        })
+      }
+      onToast(`已锁定种子 ${fixedSeed}，提交 ${vals.length} 个对照任务到单卡队列！`)
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSubmitting(false)
+    }
+  }
 
   const activePreset = enginePresets.find((p) => p.id === selectedPresetId)
 
@@ -297,7 +468,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
         diffusionFile: diffusionFile || undefined,
         textEncoderFile: textEncoderFile || undefined,
         vaeFile: vaeFile || undefined,
-        loras: loras.filter((l) => l.file),
+        loras: loras.filter((l) => l.file && l.enabled !== false).map(({ file, strength }) => ({ file, strength })),
         canvasPath: canvasInput?.path,
         maskPath: maskPath || undefined,
         firstFramePath: firstFrame?.path,
@@ -667,9 +838,20 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
               </div>
               {loras.map((lora, idx) => {
                 const matched = (localModels?.loras || []).find((f) => f.filename === lora.file)
+                const isEnabled = lora.enabled !== false
                 return (
-                  <div key={idx} style={{ marginBottom: 10 }}>
-                    <div className="lora-row" style={{ marginBottom: 4 }}>
+                  <div key={idx} style={{ marginBottom: 10, opacity: isEnabled ? 1 : 0.52 }}>
+                    <div className="lora-row-ext" style={{ marginBottom: 4 }}>
+                      <input
+                        type="checkbox"
+                        checked={isEnabled}
+                        title={isEnabled ? '临时停用此 LoRA' : '启用此 LoRA'}
+                        onChange={(e) =>
+                          setLoras((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, enabled: e.target.checked } : item))
+                          )
+                        }
+                      />
                       <select
                         className="select"
                         value={lora.file}
@@ -704,20 +886,50 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                       />
                       <button
                         type="button"
+                        className="btn btn-sm"
+                        style={{ padding: '4px 6px' }}
+                        disabled={idx === 0}
+                        title="上移顺序"
+                        onClick={() =>
+                          setLoras((prev) => {
+                            if (idx === 0) return prev
+                            const next = [...prev]
+                            ;[next[idx - 1], next[idx]] = [next[idx], next[idx - 1]]
+                            return next
+                          })
+                        }
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ padding: '4px 6px' }}
+                        disabled={idx === loras.length - 1}
+                        title="下移顺序"
+                        onClick={() =>
+                          setLoras((prev) => {
+                            if (idx >= prev.length - 1) return prev
+                            const next = [...prev]
+                            ;[next[idx + 1], next[idx]] = [next[idx], next[idx + 1]]
+                            return next
+                          })
+                        }
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
                         className="btn btn-sm btn-danger"
+                        style={{ padding: '4px 8px' }}
                         onClick={() => setLoras((prev) => prev.filter((_, i) => i !== idx))}
                       >
                         ×
                       </button>
                     </div>
-                    {(matched?.description || (matched?.triggerWords && matched.triggerWords.length > 0)) && (
-                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)', paddingLeft: 4, display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-                        {matched?.description && <span>{matched.description}</span>}
-                        {matched?.triggerWords && matched.triggerWords.length > 0 && (
-                          <span style={{ color: 'var(--accent)' }}>
-                            触发词：{matched.triggerWords.slice(0, 3).join(', ')}
-                          </span>
-                        )}
+                    {matched?.description && (
+                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)', paddingLeft: 24 }}>
+                        {matched.description}
                       </div>
                     )}
                   </div>
@@ -733,7 +945,128 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
             <button type="button" className="btn" disabled={submitting} onClick={() => handleSubmit(true)}>
               仅参数预检 (Dry-Run)
             </button>
+            <button type="button" className="btn" onClick={() => setShowBatch((v) => !v)}>
+              {showBatch ? '收起固定种子批测' : '固定种子对照批测'}
+            </button>
+            <button type="button" className="btn" onClick={() => setShowRecipes((v) => !v)}>
+              我的配方 ({recipes.length})
+            </button>
           </div>
+
+          {showBatch && (
+            <div className="section-block" style={{ marginTop: 14, marginBottom: 0 }}>
+              <div className="field-label">
+                <span>固定种子单变量对照批测（一次串行出多张对比）</span>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <select className="select" style={{ maxWidth: 190 }} value={batchType} onChange={(e) => setBatchType(e.target.value as 'lora-strength' | 'steps')}>
+                  <option value="lora-strength">首条 LoRA 强度对照</option>
+                  <option value="steps">采样步数 (Steps) 对照</option>
+                </select>
+                <input
+                  className="input"
+                  style={{ flex: 1, minWidth: 180 }}
+                  value={batchValues}
+                  onChange={(e) => setBatchValues(e.target.value)}
+                  placeholder="逗号分隔 2–5 个值，如 0.4, 0.75, 1.1"
+                />
+                <button type="button" className="btn btn-sm btn-primary" disabled={submitting} onClick={handleBatchSubmit}>
+                  锁定种子批量入队
+                </button>
+              </div>
+            </div>
+          )}
+
+          {showRecipes && (
+            <div className="section-block" style={{ marginTop: 14, marginBottom: 0 }}>
+              <div className="field-label">
+                <span>我的创作配方（保存/一键套用/导入导出 .recipe.json）</span>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  {recipes.length > 0 && (
+                    <button type="button" className="btn btn-sm" onClick={handleExportRecipes}>
+                      导出全部
+                    </button>
+                  )}
+                  <label className="btn btn-sm">
+                    导入配方
+                    <input
+                      type="file"
+                      accept=".json"
+                      hidden
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0]
+                        if (!file) return
+                        try {
+                          const parsed = JSON.parse(await file.text())
+                          const arr = Array.isArray(parsed) ? parsed : [parsed]
+                          await api.importRecipes(arr)
+                          await onRefreshRecipes()
+                          onToast(`已导入 ${arr.length} 套配方！`)
+                        } catch {
+                          onToast('配方 JSON 格式无效。')
+                        }
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
+                <input
+                  className="input"
+                  placeholder="输入配方名称（保存当前引擎、模型、LoRA、尺寸与提示词）..."
+                  value={recipeName}
+                  onChange={(e) => setRecipeName(e.target.value)}
+                />
+                <button type="button" className="btn btn-sm btn-primary" onClick={handleSaveRecipe}>
+                  存为配方
+                </button>
+              </div>
+              {recipes.length === 0 ? (
+                <div className="card-sub">还没有保存的配方。调好参数后点上方「存为配方」即可随时复用。</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {recipes.map((r) => (
+                    <div
+                      key={r.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 8,
+                        padding: '8px 10px',
+                        borderRadius: 9,
+                        background: 'var(--bg-input)',
+                        border: '1px solid var(--border)'
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <strong style={{ fontSize: 12.5 }}>{r.name}</strong>
+                        <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>
+                          {r.engine.toUpperCase()} · {r.width}×{r.height} · {r.steps}步 · LoRA {r.loras.length}个
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button type="button" className="btn btn-sm btn-primary" onClick={() => applyRecipe(r)}>
+                          套用
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger"
+                          onClick={async () => {
+                            await api.deleteRecipe(r.id)
+                            await onRefreshRecipes()
+                            onToast(`已删除配方：${r.name}`)
+                          }}
+                        >
+                          删
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 

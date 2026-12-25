@@ -8,6 +8,7 @@ import type {
   LoraDownloadJob,
   OnlineLoraItem,
   ProxySettings,
+  StudioRecipe,
   StudioTask,
   SystemResources
 } from './types'
@@ -80,9 +81,9 @@ export const api = {
     requestJson<{ items: OnlineLoraItem[]; downloads: LoraDownloadJob[] }>(
       '/api/loras/curated' + (engine ? `?engine=${engine}` : '')
     ),
-  searchOnlineLoras: (engine: EngineId, q: string) =>
+  searchOnlineLoras: (engine: EngineId, q: string, source: 'all' | 'civitai' | 'huggingface' = 'all') =>
     requestJson<{ items: OnlineLoraItem[]; downloads: LoraDownloadJob[] }>(
-      `/api/loras/search?engine=${engine}&q=${encodeURIComponent(q)}`
+      `/api/loras/search?engine=${engine}&q=${encodeURIComponent(q)}&source=${source}`
     ),
   downloadOnlineLora: (payload: {
     id: string
@@ -91,7 +92,17 @@ export const api = {
     filename: string
     targetSubdir?: string
     triggerWords?: string[]
+    previewUrl?: string
   }) => requestJson<LoraDownloadJob>('/api/loras/download', { method: 'POST', body: JSON.stringify(payload) }),
   cancelOnlineLora: (id: string) =>
-    requestJson('/api/loras/cancel', { method: 'POST', body: JSON.stringify({ id }) })
+    requestJson('/api/loras/cancel', { method: 'POST', body: JSON.stringify({ id }) }),
+  getFavoriteLoras: () => requestJson<string[]>('/api/loras/favorites'),
+  toggleFavoriteLora: (key: string) =>
+    requestJson<string[]>('/api/loras/favorites/toggle', { method: 'POST', body: JSON.stringify({ key }) }),
+  listRecipes: () => requestJson<StudioRecipe[]>('/api/recipes'),
+  saveRecipe: (payload: Omit<StudioRecipe, 'id' | 'createdAt'> & { id?: string }) =>
+    requestJson<StudioRecipe>('/api/recipes', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteRecipe: (id: string) => requestJson('/api/recipes/' + encodeURIComponent(id), { method: 'DELETE' }),
+  importRecipes: (recipes: StudioRecipe[]) =>
+    requestJson<StudioRecipe[]>('/api/recipes/import', { method: 'POST', body: JSON.stringify({ recipes }) })
 }

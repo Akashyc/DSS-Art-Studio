@@ -253,6 +253,27 @@ export const ASSET_CATALOG: CatalogEntry[] = [
       }
     ]
   },
+  {
+    id: 'krea2-identity-edit-v2',
+    engine: 'krea2',
+    kind: 'lora',
+    name: 'Krea 2 Identity Edit v2 (r64 · 人物身份参考编辑)',
+    version: 'v2-r64',
+    license: 'Apache-2.0',
+    licenseUrl: 'https://huggingface.co/conradlocke/krea2-identity-edit',
+    description: '专为 Krea2 人物参考与换景换装训练的身份编辑 LoRA（r64 轻量版适配 8 GB 显存），配合参考图可有效抑制 16×16 黑块。',
+    vramHint: '约 450 MB',
+    recommended: true,
+    files: [
+      {
+        id: 'krea2-identity-edit-v2-r64',
+        filename: 'krea2_identity_edit_v2_r64.safetensors',
+        targetDir: krea2ModelDir('loras'),
+        url: 'https://huggingface.co/conradlocke/krea2-identity-edit/resolve/main/krea2_identity_edit_v2_r64.safetensors',
+        guideUrl: 'https://huggingface.co/conradlocke/krea2-identity-edit/tree/main'
+      }
+    ]
+  },
 
   // ===================== MOSS MODELS =====================
   {
@@ -709,6 +730,21 @@ export const FRIENDLY_LORA_META: Record<string, FriendlyModelMeta> = {
     displayName: '[参考] Krea2 画风参考适配器',
     category: '参考',
     description: '搭配参考图使用，用于提取单张或双张参考图的笔触与色调。'
+  },
+  'krea2_identity_edit_v2_r64.safetensors': {
+    displayName: '[参考] Krea 2 Identity Edit v2 (人物身份参考)',
+    category: '参考',
+    description: 'Krea2 人物身份保持与跨场景编辑专用适配器（r64 轻量版），推荐强度 0.8–1.0。'
+  },
+  'krea2_identity_edit_v2.safetensors': {
+    displayName: '[参考] Krea 2 Identity Edit v2 (完整版)',
+    category: '参考',
+    description: 'Krea2 人物身份保持与跨场景编辑完整版适配器，推荐强度 0.8–1.0。'
+  },
+  'krea2_general_edit_v2_r64.safetensors': {
+    displayName: '[参考] Krea 2 General Edit v2 (通用改图)',
+    category: '参考',
+    description: 'Krea2 通用换装/换背景编辑适配器（r64 轻量版），推荐强度 0.8–1.0。'
   },
   'age_slider_krea2.safetensors': {
     displayName: '[微调] 人物年龄滑块（正值成熟 / 负值减龄）',

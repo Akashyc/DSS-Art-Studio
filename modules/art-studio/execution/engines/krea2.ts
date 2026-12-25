@@ -214,8 +214,36 @@ export const krea2Adapter: EngineAdapter = {
       args.push('--llm_vision', resolvedMmprojPath)
     }
     if (request.refPaths && request.refPaths.length > 0) {
-      for (const ref of request.refPaths) {
-        args.push('-r', assertDataFile(ref, '参考图片'))
+      const ffmpeg = findEngineBinary('tela', 'ffmpeg.exe')
+      fs.mkdirSync(ctx.tempDir, { recursive: true })
+      for (let i = 0; i < request.refPaths.length; i++) {
+        let refPath = assertDataFile(request.refPaths[i], '参考图片')
+        // Guardrail: auto-downscale oversized >1280px or >4MB reference images into tempDir so sd-cli won't stall for 8 minutes
+        try {
+          const stat = fs.statSync(refPath)
+          if (ffmpeg && stat.size > 3 * 1024 * 1024) {
+            const resized = path.join(ctx.tempDir, `ref_scaled_${i}.png`)
+            await execFileAsync(
+              ffmpeg,
+              [
+                '-y',
+                '-i',
+                refPath,
+                '-vf',
+                "scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease",
+                resized
+              ],
+              { timeout: 15000, windowsHide: true }
+            )
+            if (fs.existsSync(resized)) {
+              onLog(`[Krea2] 参考图 ${i + 1} 体积较大（${(stat.size / 1024 / 1024).toFixed(1)} MB），已自动临时缩至 ≤1280px 以加速推理并防内存飙升。`)
+              refPath = resized
+            }
+          }
+        } catch {
+          // fallback to original refPath
+        }
+        args.push('-r', refPath)
       }
     }
     if (profile.krea2.offloadToCpu) args.push('--offload-to-cpu')

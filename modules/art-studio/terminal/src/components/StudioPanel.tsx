@@ -491,11 +491,53 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
       img.src = objUrl
     })
 
+  const downscaleImageIfNeeded = (file: File, maxEdge = 1280): Promise<{ file: File; resizedInfo?: string }> =>
+    new Promise((resolve) => {
+      const objUrl = URL.createObjectURL(file)
+      const img = new Image()
+      img.onload = () => {
+        URL.revokeObjectURL(objUrl)
+        const w = img.naturalWidth
+        const h = img.naturalHeight
+        if (Math.max(w, h) <= maxEdge) {
+          resolve({ file })
+          return
+        }
+        const scale = maxEdge / Math.max(w, h)
+        const cw = Math.max(16, Math.round((w * scale) / 2) * 2)
+        const ch = Math.max(16, Math.round((h * scale) / 2) * 2)
+        const canvas = document.createElement('canvas')
+        canvas.width = cw
+        canvas.height = ch
+        const ctx = canvas.getContext('2d')
+        if (!ctx) return resolve({ file })
+        ctx.drawImage(img, 0, 0, cw, ch)
+        canvas.toBlob((blob) => {
+          if (!blob) return resolve({ file })
+          const base = file.name.replace(/\.[^.]+$/, '')
+          resolve({
+            file: new File([blob], `${base}_${cw}x${ch}.png`, { type: 'image/png' }),
+            resizedInfo: `原图 ${w}×${h} 过大，已自动等比缩至 ${cw}×${ch} 以防拖慢生图`
+          })
+        }, 'image/png')
+      }
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl)
+        resolve({ file })
+      }
+      img.src = objUrl
+    })
+
   const handleFileUpload = async (
-    file: File,
+    rawFile: File,
     onDone: (uploaded: { path: string; url: string }) => void
   ) => {
     try {
+      if (rawFile.size > 50 * 1024 * 1024) {
+        onToast('单张图片超过 50 MB 上限，请先压缩或裁剪后再上传。')
+        return
+      }
+      const { file, resizedInfo } = await downscaleImageIfNeeded(rawFile, 1280)
       // 1. Prefer raw binary stream upload (supports up to 100 MB PNG without base64 bloat)
       const res = await fetch(
         `/api/inputs/upload-file?filename=${encodeURIComponent(file.name)}&kind=input`,
@@ -504,7 +546,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
       if (res.ok) {
         const data = (await res.json()) as { filename: string; fullPath: string; url: string }
         onDone({ path: data.fullPath, url: data.url })
-        onToast(`已上传素材：${file.name}`)
+        onToast(resizedInfo ? `已上传素材：${resizedInfo}` : `已上传素材：${rawFile.name}`)
         return
       }
       if (res.status !== 404) {
@@ -523,7 +565,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
             })
       const uploaded = await api.uploadInput(dataUrl, 'input')
       onDone({ path: uploaded.fullPath, url: uploaded.url })
-      onToast(`已上传素材：${file.name}`)
+      onToast(resizedInfo ? `已上传素材：${resizedInfo}` : `已上传素材：${rawFile.name}`)
     } catch (e) {
       onToast(e instanceof Error ? e.message : String(e))
     }
@@ -1018,19 +1060,28 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
               }}
             >
               <div className="field-label">
-                <span>参考图（可选 · 支持拖入图片或 Ctrl+V 直接粘贴，最多 4 张）</span>
+                <span>
+                  参考图（最多 {mode === 'krea2-ref' ? '2' : '4'} 张 · 超 1280px 自动等比缩放 · 单张上限 50 MB · 支持拖入或 Ctrl+V）
+                </span>
                 <label className="btn btn-sm">
-                  + 添加参考图
+                  + 添加参考图 ({refInputs.length}/{mode === 'krea2-ref' ? 2 : 4})
                   <input
                     type="file"
                     accept="image/*"
                     multiple
                     hidden
                     onChange={(e) => {
-                      const files = Array.from(e.target.files || []).slice(0, 4)
+                      const maxRefs = mode === 'krea2-ref' ? 2 : 4
+                      const remain = maxRefs - refInputs.length
+                      if (remain <= 0) {
+                        e.target.value = ''
+                        onToast(`当前模式最多支持 ${maxRefs} 张参考图，请先移除已有参考图。`)
+                        return
+                      }
+                      const files = Array.from(e.target.files || []).slice(0, remain)
                       e.target.value = ''
                       for (const f of files) {
-                        void handleFileUpload(f, (u) => setRefInputs((prev) => [...prev.slice(0, 3), u]))
+                        void handleFileUpload(f, (u) => setRefInputs((prev) => [...prev.slice(0, maxRefs - 1), u]))
                       }
                     }}
                   />
@@ -1094,6 +1145,8 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
           {mode !== 'tela-upscale' && (() => {
             const isControlLora = (file: string, cat?: string) =>
               cat === '控制' || /dwpose|openpose|depth|canny|controlnet|control_lora/i.test(file)
+            const isKreaRefLora = (file: string, cat?: string) =>
+              cat === '参考' || /style_reference|identity_edit|general_edit/i.test(file)
             const isMossEditLora = (file: string) => /moss_image_edit_lora/i.test(file)
             const enabledLoras = loras.filter((l) => l.file && l.enabled !== false)
             const activeControlLoras =
@@ -1103,6 +1156,19 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                     return isControlLora(l.file, m?.category)
                   })
                 : []
+            const hasKreaRefLora =
+              engine === 'krea2' &&
+              enabledLoras.some((l) => {
+                const m = (localModels?.loras || []).find((f) => f.filename === l.file)
+                return isKreaRefLora(l.file, m?.category)
+              })
+            const preferredKreaRefFile =
+              (localModels?.loras || []).find((f) => /identity_edit/i.test(f.filename))?.filename ||
+              (localModels?.loras || []).find((f) => /style_reference/i.test(f.filename))?.filename
+            const isKreaTurboHighSteps =
+              engine === 'krea2' &&
+              steps > 12 &&
+              /turbo/i.test(diffusionFile || selectedPresetId || 'turbo')
             const mossEditEntry = enabledLoras.find((l) => isMossEditLora(l.file))
             const mossNonEditLoras =
               engine === 'moss' && mode === 'moss-ref-edit'
@@ -1123,6 +1189,85 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   + 海报挑选 LoRA
                 </button>
               </div>
+
+              {engine === 'krea2' && mode === 'krea2-ref' && refInputs.length > 0 && !hasKreaRefLora && (
+                <div
+                  style={{
+                    marginBottom: 10,
+                    padding: '9px 12px',
+                    borderRadius: 10,
+                    background: 'var(--warn-bg)',
+                    border: '1px solid rgba(251, 191, 36, 0.42)',
+                    fontSize: 12,
+                    color: 'var(--text)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    flexWrap: 'wrap'
+                  }}
+                >
+                  <span>
+                    ⚠ Krea2 Turbo 参考图模式必须挂载 <strong>参考适配器（Identity Edit 或 Style Reference）</strong>，否则易出现 16×16 黑块；双人换装建议改用 MOSS 多图参考编辑。
+                  </span>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {preferredKreaRefFile && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() => {
+                          setLoras((prev) => {
+                            const idx = prev.findIndex((x) => x.file === preferredKreaRefFile)
+                            if (idx >= 0) {
+                              return prev.map((x, i) => (i === idx ? { ...x, enabled: true, strength: 0.9 } : x))
+                            }
+                            return [{ file: preferredKreaRefFile, strength: 0.9, enabled: true }, ...prev]
+                          })
+                          onToast(`已启用参考适配器：${preferredKreaRefFile}`)
+                        }}
+                      >
+                        一键启用参考适配器
+                      </button>
+                    )}
+                    <button type="button" className="btn btn-sm" onClick={onGoAssets}>
+                      去下载 Identity Edit
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {isKreaTurboHighSteps && (
+                <div
+                  style={{
+                    marginBottom: 10,
+                    padding: '9px 12px',
+                    borderRadius: 10,
+                    background: 'var(--warn-bg)',
+                    border: '1px solid rgba(251, 191, 36, 0.42)',
+                    fontSize: 12,
+                    color: 'var(--text)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    flexWrap: 'wrap'
+                  }}
+                >
+                  <span>
+                    ⚠ 当前底模为 Krea2 Turbo（8 步蒸馏版），步数设为 <strong>{steps} 步</strong> 会大幅拖慢生成且易放大画面噪点。
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => {
+                      setSteps(8)
+                      onToast('已将 Krea2 Turbo 采样步数恢复为推荐值 8 步。')
+                    }}
+                  >
+                    一键恢复 8 步
+                  </button>
+                </div>
+              )}
 
               {activeControlLoras.length > 0 && (
                 <div

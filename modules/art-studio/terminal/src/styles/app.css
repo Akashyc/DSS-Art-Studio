@@ -959,6 +959,192 @@ a:hover {
   text-overflow: ellipsis;
 }
 
+/* Civitai 风格 3:4 竖版沉浸海报卡 */
+.civitai-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+  gap: 16px;
+}
+
+.poster-card {
+  position: relative;
+  aspect-ratio: 3 / 4;
+  border-radius: 15px;
+  overflow: hidden;
+  background: #0d111c;
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.poster-card:hover {
+  transform: translateY(-3px);
+  box-shadow: var(--shadow);
+  border-color: var(--border-strong);
+}
+
+.poster-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.poster-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 20%;
+  cursor: zoom-in;
+  transition: transform 0.28s ease;
+}
+
+.poster-card:hover .poster-img {
+  transform: scale(1.03);
+}
+
+.poster-placeholder {
+  position: absolute;
+  inset: 0;
+  padding: 24px 18px 110px;
+  background:
+    radial-gradient(circle at 20% 20%, rgba(56, 189, 248, 0.26), transparent 55%),
+    radial-gradient(circle at 80% 75%, rgba(168, 85, 247, 0.28), transparent 55%),
+    linear-gradient(160deg, #12182b 0%, #1c1630 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.poster-placeholder-title {
+  font-size: 16px;
+  font-weight: 800;
+  color: #f1f5ff;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.poster-top-left {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: calc(100% - 56px);
+}
+
+.poster-chip {
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: rgba(8, 11, 20, 0.72);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f1f5ff;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.poster-chip.ok {
+  background: rgba(16, 185, 129, 0.85);
+  border-color: rgba(255, 255, 255, 0.25);
+  color: #ffffff;
+}
+
+.poster-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  padding: 46px 12px 12px;
+  background: linear-gradient(
+    to top,
+    rgba(6, 9, 16, 0.94) 0%,
+    rgba(6, 9, 16, 0.78) 55%,
+    rgba(6, 9, 16, 0) 100%
+  );
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.poster-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.poster-meta {
+  font-size: 11.5px;
+  color: rgba(226, 232, 240, 0.86);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.poster-actions {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.poster-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 9px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(15, 23, 42, 0.72);
+  color: #f1f5ff;
+  backdrop-filter: blur(8px);
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: all 0.14s ease;
+}
+
+.poster-btn:hover {
+  background: rgba(30, 41, 59, 0.92);
+  border-color: rgba(255, 255, 255, 0.42);
+  text-decoration: none;
+}
+
+.poster-btn.primary {
+  border: none;
+  background: var(--accent-grad);
+  color: #ffffff;
+}
+
+.poster-btn.danger {
+  border-color: rgba(251, 113, 133, 0.48);
+  background: rgba(190, 18, 60, 0.42);
+  color: #fecdd3;
+}
+
 .log-box {
   margin-top: 6px;
   max-height: 170px;

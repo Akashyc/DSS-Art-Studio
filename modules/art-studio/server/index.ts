@@ -266,12 +266,19 @@ const server = http.createServer(async (req, res) => {
 
     // MCP connection config
     if (req.method === 'GET' && pathname === '/api/mcp/config') {
-      const mcpEntry = path.join(PROJECT_ROOT, 'modules', 'art-studio', 'mcp', 'server.ts')
-      const tsxBin = path.join(PROJECT_ROOT, 'node_modules', '.bin', 'tsx.cmd')
+      const bundledMcp = path.join(PROJECT_ROOT, 'dist', 'mcp', 'server.mjs')
+      const portableNode = path.join(PROJECT_ROOT, 'runtime', 'node', 'node.exe')
+      const useBundled = fs.existsSync(bundledMcp)
+      const mcpEntry = useBundled ? bundledMcp : path.join(PROJECT_ROOT, 'modules', 'art-studio', 'mcp', 'server.ts')
+      const cmdBin = useBundled
+        ? fs.existsSync(portableNode)
+          ? portableNode
+          : process.execPath
+        : path.join(PROJECT_ROOT, 'node_modules', '.bin', 'tsx.cmd')
       const genericJson = {
         mcpServers: {
           dss_art_studio: {
-            command: tsxBin,
+            command: cmdBin,
             args: [mcpEntry],
             cwd: PROJECT_ROOT,
             env: {
@@ -280,7 +287,7 @@ const server = http.createServer(async (req, res) => {
           }
         }
       }
-      const codexCmd = `codex -c 'mcp_servers.dss_art_studio.command="${tsxBin.replace(/\\/g, '\\\\')}"' -c 'mcp_servers.dss_art_studio.args=["${mcpEntry.replace(/\\/g, '\\\\')}"]' -c 'mcp_servers.dss_art_studio.cwd="${PROJECT_ROOT.replace(/\\/g, '\\\\')}"'`
+      const codexCmd = `codex -c 'mcp_servers.dss_art_studio.command="${cmdBin.replace(/\\/g, '\\\\')}"' -c 'mcp_servers.dss_art_studio.args=["${mcpEntry.replace(/\\/g, '\\\\')}"]' -c 'mcp_servers.dss_art_studio.cwd="${PROJECT_ROOT.replace(/\\/g, '\\\\')}"'`
       return sendJson(res, 200, {
         serviceUrl: `http://${SERVER_HOST}:${SERVER_PORT}`,
         entryPath: mcpEntry,

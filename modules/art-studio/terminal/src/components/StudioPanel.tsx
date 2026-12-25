@@ -96,6 +96,10 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   const [textEncoderFile, setTextEncoderFile] = useState('')
   const [vaeFile, setVaeFile] = useState('')
   const [loras, setLoras] = useState<Array<{ file: string; strength: number; enabled?: boolean }>>([])
+  const [loraPickerOpen, setLoraPickerOpen] = useState(false)
+  const [loraPickerTargetIdx, setLoraPickerTargetIdx] = useState<number | null>(null)
+  const [loraPickerCategory, setLoraPickerCategory] = useState('全部')
+  const [loraPickerSearch, setLoraPickerSearch] = useState('')
   const [showBatch, setShowBatch] = useState(false)
   const [batchType, setBatchType] = useState<'lora-strength' | 'steps'>('lora-strength')
   const [batchValues, setBatchValues] = useState('0.4, 0.75, 1.1')
@@ -301,22 +305,60 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     onConsumeReplay()
   }, [replayVersion])
 
-  const groupedLoras = useMemo(() => {
-    const favSet = new Set(favorites)
-    const favs: NonNullable<typeof localModels>['loras'] = []
-    const groups = new Map<string, NonNullable<typeof localModels>['loras']>()
+  const favSet = useMemo(() => new Set(favorites), [favorites])
+
+  const pickerCategories = useMemo(() => {
+    const set = new Set<string>(['全部', '★ 已收藏'])
     for (const f of localModels?.loras || []) {
-      if (favSet.has(`${engine}:${f.filename}`)) {
-        favs.push(f)
-      }
-      const cat = f.category || '未分类'
-      if (!groups.has(cat)) groups.set(cat, [])
-      groups.get(cat)!.push(f)
+      set.add(f.category || '未分类')
     }
-    const entries = Array.from(groups.entries())
-    if (favs.length > 0) entries.unshift(['★ 已收藏', favs])
-    return entries
-  }, [localModels?.loras, favorites, engine])
+    return Array.from(set)
+  }, [localModels?.loras])
+
+  const filteredPickerLoras = useMemo(() => {
+    const q = loraPickerSearch.trim().toLowerCase()
+    const list = (localModels?.loras || []).filter((f) => {
+      const cat = f.category || '未分类'
+      if (loraPickerCategory === '★ 已收藏' && !favSet.has(`${engine}:${f.filename}`)) return false
+      if (loraPickerCategory !== '全部' && loraPickerCategory !== '★ 已收藏' && cat !== loraPickerCategory) return false
+      if (!q) return true
+      return (
+        (f.displayName || '').toLowerCase().includes(q) ||
+        f.filename.toLowerCase().includes(q) ||
+        (f.triggerWords || []).some((w) => w.toLowerCase().includes(q))
+      )
+    })
+    return list.sort((a, b) => {
+      const fa = favSet.has(`${engine}:${a.filename}`) ? 0 : 1
+      const fb = favSet.has(`${engine}:${b.filename}`) ? 0 : 1
+      return fa - fb
+    })
+  }, [localModels?.loras, loraPickerCategory, loraPickerSearch, favSet, engine])
+
+  const openLoraPicker = (targetIdx: number | null) => {
+    setLoraPickerTargetIdx(targetIdx)
+    setLoraPickerCategory('全部')
+    setLoraPickerSearch('')
+    setLoraPickerOpen(true)
+  }
+
+  const handlePickLoraFromModal = (filename: string, displayName?: string) => {
+    if (loraPickerTargetIdx !== null) {
+      setLoras((prev) => prev.map((item, i) => (i === loraPickerTargetIdx ? { ...item, file: filename } : item)))
+      setLoraPickerOpen(false)
+      setLoraPickerTargetIdx(null)
+      return
+    }
+    setLoras((prev) => {
+      const exists = prev.some((x) => x.file === filename)
+      if (exists) {
+        onToast(`已移除 LoRA：${displayName || filename}`)
+        return prev.filter((x) => x.file !== filename)
+      }
+      onToast(`已添加 LoRA：${displayName || filename}`)
+      return [...prev, { file: filename, strength: 0.8, enabled: true }]
+    })
+  }
 
   const applyRecipe = (r: StudioRecipe) => {
     if (r.engine !== engine) skipNextEngineResetRef.current = true
@@ -847,15 +889,31 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                 <span>LoRA 附加权重（跟随当前底模，已识别 {localModels?.loras.length || 0} 个本地文件）</span>
                 <button
                   type="button"
-                  className="btn btn-sm"
-                  onClick={() => setLoras((prev) => [...prev, { file: localModels?.loras[0]?.filename || '', strength: 1.0 }])}
+                  className="btn btn-sm btn-primary"
+                  onClick={() => openLoraPicker(null)}
                 >
-                  + 添加 LoRA
+                  + 海报挑选 LoRA
                 </button>
               </div>
+              {loras.length === 0 && (
+                <div
+                  style={{
+                    fontSize: 12,
+                    color: 'var(--text-muted)',
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    border: '1px dashed var(--border)',
+                    cursor: 'pointer'
+                  }}
+                  onClick={() => openLoraPicker(null)}
+                >
+                  暂未挂载 LoRA，点击「+ 海报挑选 LoRA」像 LoRA 中心一样看图点选。
+                </div>
+              )}
               {loras.map((lora, idx) => {
                 const matched = (localModels?.loras || []).find((f) => f.filename === lora.file)
                 const isEnabled = lora.enabled !== false
+                const titleText = matched?.displayName || lora.file || '点击挑选 LoRA...'
                 return (
                   <div key={idx} style={{ marginBottom: 10, opacity: isEnabled ? 1 : 0.52 }}>
                     <div className="lora-row-ext" style={{ marginBottom: 4 }}>
@@ -869,24 +927,25 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                           )
                         }
                       />
-                      <select
-                        className="select"
-                        value={lora.file}
-                        onChange={(e) =>
-                          setLoras((prev) => prev.map((item, i) => (i === idx ? { ...item, file: e.target.value } : item)))
-                        }
+                      <button
+                        type="button"
+                        className="studio-lora-pick-btn"
+                        onClick={() => openLoraPicker(idx)}
+                        title="点击打开 3:4 海报画廊更换此 LoRA"
                       >
-                        <option value="">-- 选择 LoRA --</option>
-                        {groupedLoras.map(([cat, files]) => (
-                          <optgroup key={cat} label={cat}>
-                            {files.map((f) => (
-                              <option key={f.filename} value={f.filename}>
-                                {f.displayName || f.filename}
-                              </option>
-                            ))}
-                          </optgroup>
-                        ))}
-                      </select>
+                        {matched?.previewUrl ? (
+                          <img className="studio-lora-thumb" src={matched.previewUrl} alt={titleText} />
+                        ) : (
+                          <div className="studio-lora-thumb-empty">{matched?.category?.slice(0, 2) || 'LoRA'}</div>
+                        )}
+                        <div className="studio-lora-info">
+                          <span className="studio-lora-name">{titleText}</span>
+                          <span className="studio-lora-sub">
+                            {matched ? `${matched.category || '未分类'} · ${matched.filename.split('/').pop()}` : '未选择文件'}
+                          </span>
+                        </div>
+                        <span className="studio-lora-swap">更换</span>
+                      </button>
                       <input
                         className="input"
                         type="number"
@@ -1272,6 +1331,135 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
           )
         })()}
       </div>
+
+      {loraPickerOpen && (
+        <div className="modal-backdrop" onClick={() => setLoraPickerOpen(false)}>
+          <div className="picker-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header" style={{ marginBottom: 10 }}>
+              <div>
+                <h3 className="card-title">
+                  {loraPickerTargetIdx !== null
+                    ? `更换 ${engine.toUpperCase()} LoRA（第 ${loraPickerTargetIdx + 1} 槽位）`
+                    : `可视化挑选 ${engine.toUpperCase()} LoRA（点击海报即可添加或取消）`}
+                </h3>
+                <p className="card-sub">
+                  共 {filteredPickerLoras.length} 个可选 · 收藏项自动置顶 · 当前已挂 {loras.filter((l) => l.file).length} 个
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input
+                  className="input"
+                  style={{ width: 240, padding: '7px 11px' }}
+                  placeholder="搜索中文名、文件名或触发词..."
+                  value={loraPickerSearch}
+                  onChange={(e) => setLoraPickerSearch(e.target.value)}
+                />
+                <button type="button" className="btn btn-sm btn-primary" onClick={() => setLoraPickerOpen(false)}>
+                  完成 ({loras.filter((l) => l.file).length})
+                </button>
+              </div>
+            </div>
+
+            <div className="size-chips">
+              {pickerCategories.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  className={`size-chip ${loraPickerCategory === cat ? 'active' : ''}`}
+                  onClick={() => setLoraPickerCategory(cat)}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+
+            <div className="picker-modal-body">
+              {filteredPickerLoras.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: 48, color: 'var(--text-muted)', fontSize: 13 }}>
+                  当前筛选条件下暂无 {engine.toUpperCase()} 本地 LoRA
+                </div>
+              ) : (
+                <div className="civitai-grid picker-grid">
+                  {filteredPickerLoras.map((item) => {
+                    const titleText = item.displayName || item.filename
+                    const isPicked = loras.some((l) => l.file === item.filename)
+                    const isFav = favSet.has(`${engine}:${item.filename}`)
+                    const triggerText = item.triggerWords?.join(', ') || ''
+                    return (
+                      <div
+                        key={item.filename}
+                        className={`poster-card ${isPicked ? 'selected' : ''}`}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => handlePickLoraFromModal(item.filename, titleText)}
+                      >
+                        {item.previewUrl ? (
+                          <img className="poster-img" src={item.previewUrl} alt={titleText} />
+                        ) : (
+                          <div className="poster-placeholder">
+                            <span className="poster-chip">{item.category || 'LoRA'}</span>
+                            <div className="poster-placeholder-title">{titleText.replace(/^\[[^\]]+\]\s*/, '')}</div>
+                          </div>
+                        )}
+
+                        <div className="poster-top-left">
+                          <span className="poster-chip">{item.category || 'LoRA'}</span>
+                          {isPicked && <span className="poster-chip ok">✓ 已选用</span>}
+                        </div>
+
+                        {isFav && (
+                          <span
+                            className="fav-star-btn active"
+                            style={{ pointerEvents: 'none' }}
+                            title="已收藏"
+                          >
+                            ★
+                          </span>
+                        )}
+
+                        <div className="poster-overlay">
+                          <div className="poster-title" title={titleText}>{titleText}</div>
+                          <div className="poster-meta">
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {item.filename.split('/').pop()}
+                            </span>
+                            <span>{(item.sizeBytes / 1024 / 1024).toFixed(0)} MB</span>
+                          </div>
+                          <div className="poster-actions">
+                            <button
+                              type="button"
+                              className={`poster-btn ${isPicked ? 'danger' : 'primary'}`}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handlePickLoraFromModal(item.filename, titleText)
+                              }}
+                            >
+                              {loraPickerTargetIdx !== null ? '选这个' : isPicked ? '取消选用' : '+ 选用'}
+                            </button>
+                            {triggerText && (
+                              <button
+                                type="button"
+                                className="poster-btn"
+                                title={`追加触发词：${triggerText}`}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  setPrompt((prev) => (prev.includes(triggerText) ? prev : `${prev}${prev.trim() ? ', ' : ''}${triggerText}`))
+                                  onToast(`已将触发词追加到提示词框！`)
+                                }}
+                              >
+                                + 触发词
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

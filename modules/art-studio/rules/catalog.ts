@@ -113,23 +113,24 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     id: 'engine-moss-infer',
     engine: 'moss',
     kind: 'engine',
-    name: 'MossInfer 推理引擎 (Windows x64 CUDA)',
+    name: 'MossInfer 推理引擎 (Windows x64 CUDA 13)',
     version: '2.4.0',
     license: 'Apache-2.0',
     licenseUrl: 'https://github.com/AIGCPP/mossimage.cpp/blob/v2.4.0/LICENSE',
-    description: 'MOSS-Image 独立推理引擎（moss-infer.exe），支持文生图、图生图、蒙版局部重绘与多图参考编辑。',
+    description: 'MOSS-Image 独立推理引擎（moss-infer.exe），内置 CUDA 13 运行库，开箱即用，支持文生图、图生图、蒙版局部重绘与多图参考编辑。',
     vramHint: 'NVIDIA RTX 8 GB 起（分批送入显存）',
     recommended: true,
     files: [
       {
         id: 'moss-infer-bin',
-        filename: 'mossimage-v2.4.0-windows-x64-cuda.zip',
+        filename: 'mossinfer-2.4.0-windows-cu13-x86_64.zip',
         targetDir: ENGINE_DIRS.moss,
-        url: 'https://github.com/AIGCPP/mossimage.cpp/releases/download/v2.4.0/mossimage-v2.4.0-windows-x64-cuda.zip',
+        url: 'https://github.com/AIGCPP/mossimage.cpp/releases/download/v2.4.0/mossinfer-2.4.0-windows-cu13-x86_64.zip',
         guideUrl: 'https://github.com/AIGCPP/mossimage.cpp/releases/tag/v2.4.0',
+        expectedSize: 371344189,
         extractZip: true,
         verifyRelativePath: 'moss-infer.exe',
-        note: '若 GitHub 资产名随 CUDA 版本不同，请点「官方下载页」下载对应 Windows CUDA 压缩包并解压至下方目录，确保目录内有 moss-infer.exe。'
+        note: 'RTX 50 系 / CUDA 13 驱动选 mossinfer-2.4.0-windows-cu13-x86_64.zip（自带完整 CUDA 运行库，无需系统安装 CUDA）；旧版 CUDA 12 驱动可选 mossinfer-2.4.0-windows-cu12-x86_64.zip。解压到下方目录确保包含 moss-infer.exe。'
       }
     ]
   },

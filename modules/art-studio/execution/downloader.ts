@@ -281,6 +281,14 @@ class DownloadManager extends EventEmitter {
     return Array.from(this.states.values())
   }
 
+  clearStaleForInstalled(installedIds: Set<string>): void {
+    for (const [id, st] of this.states.entries()) {
+      if (installedIds.has(id) && ['failed', 'paused', 'cancelled'].includes(st.status)) {
+        this.states.delete(id)
+      }
+    }
+  }
+
   enqueue(assetId: string): DownloadState {
     const entry = getCatalogEntry(assetId)
     if (!entry) {

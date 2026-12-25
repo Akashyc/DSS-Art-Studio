@@ -248,7 +248,7 @@ export const AssetLibrary: React.FC<AssetLibraryProps> = ({ inventory, hardware,
                         {item.entry.description}
                       </p>
 
-                      {dl && dl.status !== 'completed' && dl.status !== 'cancelled' && (
+                      {!item.installed && dl && dl.status !== 'completed' && dl.status !== 'cancelled' && (
                         <div style={{ marginTop: 8 }}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--accent)' }}>
                             <span>

@@ -157,15 +157,19 @@ const server = http.createServer(async (req, res) => {
 
     // Assets & Downloads
     if (req.method === 'GET' && pathname === '/api/assets') {
+      const inv = getFullAssetInventory()
+      downloadManager.clearStaleForInstalled(new Set(inv.catalog.filter((c) => c.installed).map((c) => c.entry.id)))
       return sendJson(res, 200, {
-        ...getFullAssetInventory(),
+        ...inv,
         downloads: downloadManager.getStates(),
         proxy: loadProxySettings()
       })
     }
     if (req.method === 'POST' && pathname === '/api/assets/scan') {
+      const inv = getFullAssetInventory()
+      downloadManager.clearStaleForInstalled(new Set(inv.catalog.filter((c) => c.installed).map((c) => c.entry.id)))
       return sendJson(res, 200, {
-        ...getFullAssetInventory(),
+        ...inv,
         downloads: downloadManager.getStates()
       })
     }

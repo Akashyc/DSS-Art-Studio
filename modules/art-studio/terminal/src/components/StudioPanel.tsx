@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
 import type {
   ArtworkVersion,
@@ -125,6 +125,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null)
   const [activeOnlyQueue, setActiveOnlyQueue] = useState(false)
   const [nowMs, setNowMs] = useState(() => Date.now())
+  const skipNextEngineResetRef = useRef(false)
 
   const hasRunningTask = tasks.some((t) => t.status === 'running')
   useEffect(() => {
@@ -178,8 +179,12 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   )
   const localModels = inventory?.localModels[engine]
 
-  // Sync defaults when switching engine
+  // Sync defaults when user manually switches engine
   useEffect(() => {
+    if (skipNextEngineResetRef.current) {
+      skipNextEngineResetRef.current = false
+      return
+    }
     const firstMode = ENGINE_META[engine].modes[0].id
     if (!ENGINE_META[engine].modes.some((m) => m.id === mode)) {
       setMode(firstMode)
@@ -223,6 +228,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   // Receive chained version from Gallery
   useEffect(() => {
     if (!chainedInput) return
+    if (chainedInput.engine !== engine) skipNextEngineResetRef.current = true
     setEngine(chainedInput.engine)
     setMode(chainedInput.mode)
     setSourceVersionId(chainedInput.sourceVersionId)
@@ -241,6 +247,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   // Receive LoRA picked from LoRA Center
   useEffect(() => {
     if (!pendingLora) return
+    if (pendingLora.engine !== engine) skipNextEngineResetRef.current = true
     setEngine(pendingLora.engine)
     setLoras((prev) => {
       if (prev.some((x) => x.file === pendingLora.file)) return prev
@@ -257,6 +264,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   useEffect(() => {
     if (!replayVersion) return
     const p = replayVersion.params as Record<string, unknown>
+    if (replayVersion.engine !== engine) skipNextEngineResetRef.current = true
     setEngine(replayVersion.engine)
     setMode(replayVersion.mode)
     setPrompt(replayVersion.prompt || String(p.prompt || ''))
@@ -265,7 +273,13 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     if (typeof p.height === 'number') setHeight(p.height)
     if (typeof p.steps === 'number') setSteps(p.steps)
     if (typeof p.cfg === 'number') setCfg(p.cfg)
-    if (typeof p.seed === 'number') setSeed(p.seed)
+    // Recover actual used seed from engineCommand when original request seed was 0 (random)
+    let resolvedSeed = typeof p.seed === 'number' ? p.seed : 0
+    if (!resolvedSeed && replayVersion.engineCommand) {
+      const m = /(?:--seed|-s)\s+(\d+)/.exec(replayVersion.engineCommand)
+      if (m) resolvedSeed = Number(m[1]) || 0
+    }
+    setSeed(resolvedSeed)
     if (typeof p.frames === 'number') setFrames(p.frames)
     if (typeof p.denoise === 'number') setDenoise(p.denoise)
     if (typeof p.diffusionFile === 'string') setDiffusionFile(p.diffusionFile)
@@ -279,6 +293,8 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
           enabled: true
         }))
       )
+    } else {
+      setLoras([])
     }
     setPairingMode(p.presetId && p.presetId !== 'custom' ? 'recommended' : 'custom')
     if (typeof p.presetId === 'string' && p.presetId !== 'custom') setSelectedPresetId(p.presetId)
@@ -303,6 +319,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   }, [localModels?.loras, favorites, engine])
 
   const applyRecipe = (r: StudioRecipe) => {
+    if (r.engine !== engine) skipNextEngineResetRef.current = true
     setEngine(r.engine)
     setMode(r.mode)
     setWidth(r.width)

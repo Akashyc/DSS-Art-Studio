@@ -140,7 +140,7 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
           <div className="seg-control">
             {(['krea2', 'moss', 'tela'] as EngineId[]).map((id) => (
               <button key={id} type="button" className={`seg-btn ${engine === id ? 'active' : ''}`} onClick={() => setEngine(id)}>
-                {id.toUpperCase()} ({inventory?.localModels[id].loras.length || 0})
+                {subTab === 'local' ? `${id.toUpperCase()} (${inventory?.localModels[id].loras.length || 0})` : id.toUpperCase()}
               </button>
             ))}
           </div>
@@ -186,85 +186,85 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
         )}
       </div>
 
-      {/* 本地 LoRA 网格 */}
+      {/* 本地 LoRA 网格（统一 16:9 封面高度 + 触发词 2 行截断，严丝合缝对齐） */}
       {subTab === 'local' && (
         <div className="gallery-grid">
-          {filteredLocal.map((item) => (
-            <div key={item.filename} className="gallery-card">
-              {item.previewUrl && (
+          {filteredLocal.map((item) => {
+            const titleText = item.displayName || item.filename
+            const triggerText = item.triggerWords?.join(', ') || ''
+            return (
+              <div key={item.filename} className="gallery-card">
                 <div className="gallery-media" style={{ aspectRatio: '16 / 9' }}>
-                  <img
-                    src={item.previewUrl}
-                    alt={item.displayName || item.filename}
-                    onClick={() =>
-                      onPreviewImage({
-                        url: item.previewUrl!,
-                        title: item.displayName || item.filename,
-                        prompt: item.triggerWords?.length ? `触发词：${item.triggerWords.join(', ')}` : undefined
-                      })
-                    }
-                  />
-                </div>
-              )}
-              <div className="gallery-body">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                  <span className="badge badge-info">{item.category || '未分类'}</span>
-                  <span style={{ fontSize: 11.5, color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>
-                    {formatMB(item.sizeBytes)}
-                  </span>
-                </div>
-                <strong style={{ fontSize: 13.5, lineHeight: 1.35 }}>{item.displayName || item.filename}</strong>
-                {item.description && (
-                  <div style={{ fontSize: 12, color: 'var(--text-dim)', lineHeight: 1.45 }}>{item.description}</div>
-                )}
-                {item.triggerWords && item.triggerWords.length > 0 && (
-                  <div
-                    style={{
-                      padding: '6px 9px',
-                      borderRadius: 8,
-                      background: 'var(--bg-card-subtle)',
-                      border: '1px solid var(--border)',
-                      fontSize: 11.5,
-                      color: 'var(--accent)'
-                    }}
-                  >
-                    触发词：{item.triggerWords.slice(0, 4).join(', ')}
-                  </div>
-                )}
-                <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                  {item.filename}
-                </div>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 'auto', paddingTop: 6 }}>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    onClick={() =>
-                      onUseInStudio({
-                        engine,
-                        file: item.filename,
-                        strength: 0.8,
-                        triggerWords: item.triggerWords
-                      })
-                    }
-                  >
-                    在创作台使用
-                  </button>
-                  {item.triggerWords && item.triggerWords.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={async () => {
-                        await navigator.clipboard.writeText(item.triggerWords!.join(', '))
-                        onToast('已复制触发词！')
-                      }}
-                    >
-                      复制触发词
-                    </button>
+                  {item.previewUrl ? (
+                    <img
+                      src={item.previewUrl}
+                      alt={titleText}
+                      onClick={() =>
+                        onPreviewImage({
+                          url: item.previewUrl!,
+                          title: titleText,
+                          prompt: triggerText ? `触发词：${triggerText}` : item.description
+                        })
+                      }
+                    />
+                  ) : (
+                    <div className="lora-cover-placeholder">
+                      <span className="lora-cover-badge">{item.category || 'LoRA'}</span>
+                      <div className="lora-cover-title">{titleText.replace(/^\[[^\]]+\]\s*/, '')}</div>
+                    </div>
                   )}
                 </div>
+                <div className="gallery-body">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <span className="badge badge-info">{item.category || '未分类'}</span>
+                    <span style={{ fontSize: 11.5, color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>
+                      {formatMB(item.sizeBytes)}
+                    </span>
+                  </div>
+                  <div className="lora-card-title" title={titleText}>{titleText}</div>
+                  {item.description && (
+                    <div className="lora-card-desc" title={item.description}>{item.description}</div>
+                  )}
+                  {triggerText && (
+                    <div className="lora-trigger-pill" title={triggerText}>
+                      触发词：{triggerText}
+                    </div>
+                  )}
+                  <div className="mono lora-card-path" title={item.filename}>
+                    {item.filename}
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 'auto', paddingTop: 6 }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() =>
+                        onUseInStudio({
+                          engine,
+                          file: item.filename,
+                          strength: 0.8,
+                          triggerWords: item.triggerWords
+                        })
+                      }
+                    >
+                      在创作台使用
+                    </button>
+                    {triggerText && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={async () => {
+                          await navigator.clipboard.writeText(triggerText)
+                          onToast('已复制完整触发词！')
+                        }}
+                      >
+                        复制触发词
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
 

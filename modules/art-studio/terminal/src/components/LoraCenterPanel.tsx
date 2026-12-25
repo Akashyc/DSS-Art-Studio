@@ -43,6 +43,8 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
 
   const [onlineSource, setOnlineSource] = useState<'all' | 'civitai' | 'huggingface'>('civitai')
   const [onlineSort, setOnlineSort] = useState<'Most Downloaded' | 'Highest Rated' | 'Newest'>('Most Downloaded')
+  const [onlinePeriod, setOnlinePeriod] = useState<'AllTime' | 'Month' | 'Week' | 'Day'>('Month')
+  const [onlineBaseModel, setOnlineBaseModel] = useState<string>('Krea 2 Turbo')
   const [onlineQuery, setOnlineQuery] = useState('')
   const [onlineResults, setOnlineResults] = useState<OnlineLoraItem[]>([])
   const [onlinePage, setOnlinePage] = useState(1)
@@ -109,6 +111,7 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
     setCategoryFilter('全部')
     setOnlineResults([])
     setSelectedFiles([])
+    setOnlineBaseModel(engine === 'krea2' ? 'Krea 2 Turbo' : engine === 'moss' ? 'MOSS Image' : 'MiniMax H3')
   }, [engine, inventory])
 
   const favSet = useMemo(() => new Set(favorites), [favorites])
@@ -150,7 +153,7 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
   const handleOnlineSearch = async (nextPage = 1, append = false) => {
     setSearchingOnline(true)
     try {
-      const res = await api.searchOnlineLoras(engine, onlineQuery, onlineSource, onlineSort, nextPage)
+      const res = await api.searchOnlineLoras(engine, onlineQuery, onlineSource, onlineSort, nextPage, onlinePeriod, onlineBaseModel)
       const list = res.items || []
       setOnlineResults((prev) => {
         if (!append) return list
@@ -160,7 +163,7 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
       setOnlinePage(nextPage)
       setHasMoreOnline(Boolean(res.hasMore))
       if (!append && list.length === 0) {
-        onToast('未找到匹配的线上 .safetensors LoRA，可清空关键词浏览全量热门或换个词试试。')
+        onToast('未找到匹配的线上 .safetensors LoRA，可清空关键词浏览全量热门或切换时间范围试试。')
       }
     } catch (e) {
       onToast(e instanceof Error ? e.message : '线上搜索失败，请检查代理或镜像设置。')
@@ -169,12 +172,12 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
     }
   }
 
-  // Auto-load hot online LoRAs by exact baseModel when entering Online tab or switching engine/source/sort
+  // Auto-load hot online LoRAs by exact baseModel when entering Online tab or switching engine/source/sort/period
   useEffect(() => {
     if (subTab === 'online') {
       void handleOnlineSearch(1, false)
     }
-  }, [subTab, engine, onlineSource, onlineSort])
+  }, [subTab, engine, onlineSource, onlineSort, onlinePeriod, onlineBaseModel])
 
   const startOnlineDownload = async (item: OnlineLoraItem) => {
     try {
@@ -272,7 +275,42 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
               </div>
               <select
                 className="select"
-                style={{ width: 132 }}
+                style={{ width: 142 }}
+                value={onlineBaseModel}
+                onChange={(e) => setOnlineBaseModel(e.target.value)}
+                title="Civitai 细分底模筛选"
+              >
+                {engine === 'krea2' && (
+                  <>
+                    <option value="Krea 2 Turbo">Krea 2 Turbo</option>
+                    <option value="Krea 2">Krea 2 (Raw)</option>
+                    <option value="all">全部 Krea 2</option>
+                  </>
+                )}
+                {engine === 'moss' && <option value="MOSS Image">MOSS Image</option>}
+                {engine === 'tela' && (
+                  <>
+                    <option value="MiniMax H3">MiniMax H3</option>
+                    <option value="MiniMax H3 Image">MiniMax H3 Image</option>
+                    <option value="all">全部 H3</option>
+                  </>
+                )}
+              </select>
+              <select
+                className="select"
+                style={{ width: 112 }}
+                value={onlinePeriod}
+                onChange={(e) => setOnlinePeriod(e.target.value as 'AllTime' | 'Month' | 'Week' | 'Day')}
+                title="榜单时间范围（Civitai 网页默认本月）"
+              >
+                <option value="Month">本月热门</option>
+                <option value="Week">本周热门</option>
+                <option value="Day">今日热门</option>
+                <option value="AllTime">全部时间</option>
+              </select>
+              <select
+                className="select"
+                style={{ width: 116 }}
                 value={onlineSort}
                 onChange={(e) => setOnlineSort(e.target.value as 'Most Downloaded' | 'Highest Rated' | 'Newest')}
               >
@@ -532,7 +570,9 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
             <div className="card">
               <div className="card-header">
                 <div>
-                  <h3 className="card-title">线上搜索结果 ({onlineResults.length})</h3>
+                  <h3 className="card-title">
+                    线上热门列表（已加载 {onlineResults.length} 个{hasMoreOnline ? ' · 滑到底部可继续加载更多' : ''}）
+                  </h3>
                   <p className="card-sub">点击「一键下载」将直接保存到 {engine}/loras/线上下载/，并自动保存封面图与触发词</p>
                 </div>
               </div>

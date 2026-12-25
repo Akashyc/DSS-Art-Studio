@@ -350,8 +350,10 @@ const server = http.createServer(async (req, res) => {
       const q = url.searchParams.get('q') || ''
       const src = (url.searchParams.get('source') || 'all') as 'all' | 'civitai' | 'huggingface'
       const sort = (url.searchParams.get('sort') || 'Most Downloaded') as 'Most Downloaded' | 'Highest Rated' | 'Newest'
+      const period = (url.searchParams.get('period') || 'Month') as 'AllTime' | 'Month' | 'Week' | 'Day'
+      const subBaseModel = url.searchParams.get('baseModel') || 'all'
       const page = Number(url.searchParams.get('page') || 1)
-      const { items, hasMore } = await searchOnlineLorasMulti(eng, q, src, sort, page)
+      const { items, hasMore } = await searchOnlineLorasMulti(eng, q, src, sort, page, period, subBaseModel)
       return sendJson(res, 200, { items, hasMore, page, downloads: loraDownloader.list() })
     }
     if (req.method === 'POST' && pathname === '/api/loras/download') {

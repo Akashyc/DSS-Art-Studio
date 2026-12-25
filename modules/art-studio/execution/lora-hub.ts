@@ -246,13 +246,16 @@ export async function searchCivitaiLoras(
   engine: EngineId,
   keyword?: string,
   sort: 'Most Downloaded' | 'Highest Rated' | 'Newest' = 'Most Downloaded',
-  page = 1
+  page = 1,
+  period: 'AllTime' | 'Month' | 'Week' | 'Day' = 'Month',
+  subBaseModel?: string
 ): Promise<{ items: OnlineLoraItem[]; hasMore: boolean }> {
-  const baseModels = CIVITAI_BASE_MODELS[engine]
+  const baseModels = subBaseModel && subBaseModel !== 'all' ? [subBaseModel] : CIVITAI_BASE_MODELS[engine]
   const params = new URLSearchParams()
   params.set('types', 'LORA')
   params.set('sort', sort)
-  params.set('limit', '36')
+  params.set('period', period)
+  params.set('limit', '60')
   params.set('page', String(Math.max(1, page)))
   for (const bm of baseModels) {
     params.append('baseModels', bm)
@@ -315,7 +318,7 @@ export async function searchCivitaiLoras(
       source: 'civitai'
     })
   }
-  const hasMore = Boolean(res.metadata?.nextPage) || (res.items?.length ?? 0) >= 36
+    const hasMore = Boolean(res.metadata?.nextPage) || (res.items?.length ?? 0) >= 60
   return { items: results, hasMore }
 }
 
@@ -324,15 +327,17 @@ export async function searchOnlineLorasMulti(
   keyword: string,
   source: 'all' | 'civitai' | 'huggingface' = 'all',
   sort: 'Most Downloaded' | 'Highest Rated' | 'Newest' = 'Most Downloaded',
-  page = 1
+  page = 1,
+  period: 'AllTime' | 'Month' | 'Week' | 'Day' = 'Month',
+  subBaseModel?: string
 ): Promise<{ items: OnlineLoraItem[]; hasMore: boolean }> {
-  if (source === 'civitai') return searchCivitaiLoras(engine, keyword, sort, page)
+  if (source === 'civitai') return searchCivitaiLoras(engine, keyword, sort, page, period, subBaseModel)
   if (source === 'huggingface') {
     const items = page === 1 ? await searchHuggingFaceLoras(engine, keyword) : []
     return { items, hasMore: false }
   }
   const [civ, hf] = await Promise.allSettled([
-    searchCivitaiLoras(engine, keyword, sort, page),
+    searchCivitaiLoras(engine, keyword, sort, page, period, subBaseModel),
     page === 1 ? searchHuggingFaceLoras(engine, keyword) : Promise.resolve([])
   ])
   const out: OnlineLoraItem[] = []

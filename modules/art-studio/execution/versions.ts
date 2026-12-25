@@ -1,8 +1,51 @@
+import { execFile } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { OUTPUTS_ROOT, SETTINGS_ROOT, STUDIO_PREFS_FILE, type EngineId } from '../config.js'
-import type { GenerationRequest, TaskMode } from '../rules/validator.js'
+import { DERIVED_ROOT, ENGINE_DIRS, OUTPUTS_ROOT, SETTINGS_ROOT, STUDIO_PREFS_FILE, type EngineId } from '../config.js'
+import { findEngineBinary, type GenerationRequest, type TaskMode } from '../rules/validator.js'
+
+export const THUMBS_ROOT = path.join(DERIVED_ROOT, 'thumbs')
+
+function findFfmpeg(): string | null {
+  const inTela = findEngineBinary('tela', 'ffmpeg.exe')
+  if (inTela) return inTela
+  const direct = path.join(ENGINE_DIRS.tela, 'bin', 'ffmpeg.exe')
+  if (fs.existsSync(direct)) return direct
+  return null
+}
+
+const thumbPending = new Map<string, Promise<string | null>>()
+
+export function ensureArtworkThumb(version: ArtworkVersion): Promise<string | null> {
+  if (version.mediaType !== 'image' || !fs.existsSync(version.fullPath)) return Promise.resolve(null)
+  fs.mkdirSync(THUMBS_ROOT, { recursive: true })
+  const dest = path.join(THUMBS_ROOT, `${version.id}.webp`)
+  if (fs.existsSync(dest)) return Promise.resolve(dest)
+  if (thumbPending.has(version.id)) return thumbPending.get(version.id)!
+
+  const ffmpeg = findFfmpeg()
+  if (!ffmpeg) return Promise.resolve(null)
+
+  const p = new Promise<string | null>((resolve) => {
+    execFile(
+      ffmpeg,
+      ['-y', '-i', version.fullPath, '-vf', 'scale=480:-1:flags=lanczos', '-q:v', '82', dest],
+      { timeout: 15000, windowsHide: true },
+      (err) => {
+        thumbPending.delete(version.id)
+        if (err || !fs.existsSync(dest)) {
+          fs.rmSync(dest, { force: true })
+          resolve(null)
+          return
+        }
+        resolve(dest)
+      }
+    )
+  })
+  thumbPending.set(version.id, p)
+  return p
+}
 
 export interface ArtworkVersion {
   id: string
@@ -72,6 +115,9 @@ export function allocateVersionDir(): { id: string; dir: string; root: string } 
 export function saveArtworkMeta(version: ArtworkVersion): void {
   const dir = path.dirname(version.fullPath)
   fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(version, null, 2), 'utf-8')
+  if (version.mediaType === 'image') {
+    void ensureArtworkThumb(version)
+  }
 }
 
 export function listArtworkVersions(): ArtworkVersion[] {
@@ -111,5 +157,6 @@ export function deleteArtworkVersion(id: string): boolean {
   const dir = path.join(root, id)
   if (!fs.existsSync(dir)) return false
   fs.rmSync(dir, { recursive: true, force: true })
+  fs.rmSync(path.join(THUMBS_ROOT, `${id}.webp`), { force: true })
   return true
 }

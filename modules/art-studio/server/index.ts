@@ -41,9 +41,12 @@ import { loadResidentSettings, residentManager, saveResidentSettings } from '../
 import { sampleSystemResources } from '../execution/resources.js'
 import {
   deleteArtworkVersion,
+  ensureArtworkThumb,
   getActiveOutputRoot,
+  getArtworkVersion,
   listArtworkVersions,
-  saveActiveOutputRoot
+  saveActiveOutputRoot,
+  THUMBS_ROOT
 } from '../execution/versions.js'
 import {
   HARDWARE_PROFILES,
@@ -151,7 +154,7 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', `http://${SERVER_HOST}:${SERVER_PORT}`)
     const pathname = decodeURIComponent(url.pathname)
 
-    // SSE live stream
+    // SSE live stream with 25s keep-alive heartbeat
     if (req.method === 'GET' && pathname === '/api/events') {
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
@@ -160,7 +163,18 @@ const server = http.createServer(async (req, res) => {
       })
       res.write('event: connected\ndata: {"ok":true}\n\n')
       sseClients.add(res)
-      req.on('close', () => sseClients.delete(res))
+      const heartbeat = setInterval(() => {
+        try {
+          res.write(': ping\n\n')
+        } catch {
+          clearInterval(heartbeat)
+          sseClients.delete(res)
+        }
+      }, 25_000)
+      req.on('close', () => {
+        clearInterval(heartbeat)
+        sseClients.delete(res)
+      })
       return
     }
 
@@ -265,7 +279,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, residentManager.getStatus())
     }
     if (req.method === 'POST' && pathname === '/api/settings/resident') {
-      const body = await readJsonBody<{ enabled?: boolean; idleUnloadMinutes?: number; keepKrea2?: boolean }>(req)
+      const body = await readJsonBody<{ enabled?: boolean; idleUnloadMinutes?: number; keepKrea2?: boolean; keepTela?: boolean }>(req)
       saveResidentSettings(body)
       return sendJson(res, 200, residentManager.getStatus())
     }
@@ -677,6 +691,29 @@ const server = http.createServer(async (req, res) => {
       const loraRoot = path.join(MODEL_DIRS[eng as EngineId], 'loras')
       const full = assertInsideRoot(path.join(loraRoot, ...fileParts), loraRoot, 'LoRA 预览图')
       return serveFile(res, full, req)
+    }
+    if (req.method === 'GET' && pathname.startsWith('/files/thumbs/')) {
+      const fname = path.basename(pathname.slice('/files/thumbs/'.length))
+      if (!/^[a-zA-Z0-9_-]+\.webp$/.test(fname)) {
+        res.writeHead(400)
+        res.end('Bad Request')
+        return
+      }
+      const id = fname.slice(0, -'.webp'.length)
+      let thumbPath = path.join(THUMBS_ROOT, fname)
+      if (!fs.existsSync(thumbPath)) {
+        const ver = getArtworkVersion(id)
+        if (ver) {
+          const built = await ensureArtworkThumb(ver)
+          if (built) thumbPath = built
+        }
+      }
+      if (fs.existsSync(thumbPath)) {
+        return serveFile(res, thumbPath, req)
+      }
+      res.writeHead(404)
+      res.end('Not Found')
+      return
     }
     if (req.method === 'GET' && pathname.startsWith('/files/outputs/')) {
       const rel = pathname.slice('/files/outputs/'.length)

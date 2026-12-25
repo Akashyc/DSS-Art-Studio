@@ -42,7 +42,7 @@ export const AssetLibrary: React.FC<AssetLibraryProps> = ({ inventory, hardware,
     void api.getResidentStatus().then(setResident).catch(() => {})
   }, [])
 
-  const handleUpdateResident = async (patch: { enabled?: boolean; idleUnloadMinutes?: number; keepKrea2?: boolean }) => {
+  const handleUpdateResident = async (patch: { enabled?: boolean; idleUnloadMinutes?: number; keepKrea2?: boolean; keepTela?: boolean }) => {
     setSavingResident(true)
     try {
       const next = await api.saveResidentSettings(patch)
@@ -216,16 +216,39 @@ export const AssetLibrary: React.FC<AssetLibraryProps> = ({ inventory, hardware,
           </div>
 
           <div className="row-3" style={{ alignItems: 'center', marginBottom: 12 }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                disabled={savingResident || !resident.sdServerAvailable}
-                checked={resident.settings.enabled}
-                onChange={(e) => void handleUpdateResident({ enabled: e.target.checked, keepKrea2: true })}
-              />
-              开启 Krea2 常驻热缓存（sd-server）
-              {!resident.sdServerAvailable && <span className="badge badge-warn">缺 sd-server.exe</span>}
-            </label>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  disabled={savingResident || (!resident.sdServerAvailable && !resident.telaServerAvailable)}
+                  checked={resident.settings.enabled}
+                  onChange={(e) => void handleUpdateResident({ enabled: e.target.checked })}
+                />
+                启用引擎常驻热缓存总开关
+              </label>
+              {resident.settings.enabled && (
+                <div style={{ display: 'flex', gap: 14, paddingLeft: 20, fontSize: 12.5, flexWrap: 'wrap' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      disabled={savingResident || !resident.sdServerAvailable}
+                      checked={resident.settings.keepKrea2}
+                      onChange={(e) => void handleUpdateResident({ keepKrea2: e.target.checked })}
+                    />
+                    Krea2 (sd-server)
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      disabled={savingResident || !resident.telaServerAvailable}
+                      checked={resident.settings.keepTela}
+                      onChange={(e) => void handleUpdateResident({ keepTela: e.target.checked })}
+                    />
+                    Tela (tela serve)
+                  </label>
+                </div>
+              )}
+            </div>
 
             <div>
               <div className="field-label">闲置自动释放显存</div>
@@ -254,8 +277,8 @@ export const AssetLibrary: React.FC<AssetLibraryProps> = ({ inventory, hardware,
             <strong>配置说明（如何取舍）：</strong>
             <div style={{ marginTop: 4, lineHeight: 1.75 }}>
               · <strong>关闭（默认）</strong>：每次出完图立刻彻底释放 8 GB 显存，适合同时开游戏、浏览器视频或频繁切换底模。<br />
-              · <strong>开启常驻</strong>：Krea2 纯文生图第 2 张起直接跳过 13 GB 模型重载，连抽速度接近 ComfyUI 热缓存；切换去 Tela / MOSS 前或达到上方闲置时间会自动关停释放显存。<br />
-              · <strong>适用范围</strong>：当前支持 Krea2 文生图常驻（<code>sd-server.exe</code>）；Krea2 参考图、MOSS（v2.4 CLI 暂未提供常驻服务）与 Tela 仍为按次运行。
+              · <strong>开启常驻</strong>：Krea2（<code>sd-server.exe</code>）与 Tela（<code>tela serve</code>）连续出图时跳过十几 GB 底模冷加载，速度接近 ComfyUI 热缓存；切换引擎前或达到闲置时间会自动关停释放显存。<br />
+              · <strong>适用范围</strong>：支持 Krea2 纯文生图与 Tela 单帧生图常驻；Krea2 参考图、MOSS（v2.4 CLI 暂未提供常驻接口）与视频/超分仍按次运行。
             </div>
           </div>
         </div>

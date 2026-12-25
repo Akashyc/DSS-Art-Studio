@@ -111,9 +111,16 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void loadAll()
-    const pollRes = () => void api.getResources().then(setResources).catch(() => {})
+    const pollRes = () => {
+      if (document.hidden) return
+      void api.getResources().then(setResources).catch(() => {})
+    }
     pollRes()
     const timer = window.setInterval(pollRes, 3000)
+    const onVis = () => {
+      if (!document.hidden) pollRes()
+    }
+    document.addEventListener('visibilitychange', onVis)
 
     const es = new EventSource('/api/events')
     es.addEventListener('download', (e) => {
@@ -158,6 +165,7 @@ export const App: React.FC = () => {
 
     return () => {
       window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVis)
       es.close()
     }
   }, [loadAll])
@@ -247,8 +255,9 @@ export const App: React.FC = () => {
       </header>
 
       <main className="main-content">
-        <PanelErrorBoundary key={tab}>
-          {tab === 'studio' && (
+        {/* 保持创作台常驻挂载，切换标签页时草稿、参考图与已选 LoRA 不丢失 */}
+        <div style={{ display: tab === 'studio' ? 'block' : 'none' }}>
+          <PanelErrorBoundary>
             <StudioPanel
               inventory={inventory}
               hardware={hardware?.active || null}
@@ -265,8 +274,12 @@ export const App: React.FC = () => {
               onToast={showToast}
               onGoAssets={() => setTab('assets')}
               onPreviewImage={setLightboxImage}
+              isActiveTab={tab === 'studio'}
             />
-          )}
+          </PanelErrorBoundary>
+        </div>
+
+        <PanelErrorBoundary key={tab}>
           {tab === 'loras' && (
             <LoraCenterPanel
               inventory={inventory}
@@ -324,7 +337,30 @@ export const App: React.FC = () => {
         </PanelErrorBoundary>
       </main>
 
-      <ImageLightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
+      {(() => {
+        const imageItems = gallery.filter((g) => g.mediaType === 'image')
+        const curIdx = lightboxImage
+          ? imageItems.findIndex((g) => `/files/outputs/${g.relativePath}` === lightboxImage.url)
+          : -1
+        const openByIdx = (idx: number) => {
+          const item = imageItems[idx]
+          if (!item) return
+          setLightboxImage({
+            url: `/files/outputs/${item.relativePath}`,
+            title: `${item.engine.toUpperCase()} · ${item.mode} · ${item.id}`,
+            prompt: item.prompt,
+            downloadName: item.filename
+          })
+        }
+        return (
+          <ImageLightbox
+            image={lightboxImage}
+            onClose={() => setLightboxImage(null)}
+            onPrev={curIdx > 0 ? () => openByIdx(curIdx - 1) : undefined}
+            onNext={curIdx >= 0 && curIdx < imageItems.length - 1 ? () => openByIdx(curIdx + 1) : undefined}
+          />
+        )
+      })()}
       {toast && <div className="toast">{toast}</div>}
     </div>
   )

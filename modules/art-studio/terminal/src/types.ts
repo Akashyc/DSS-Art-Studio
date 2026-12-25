@@ -249,6 +249,7 @@ export interface ResidentSettings {
   enabled: boolean
   idleUnloadMinutes: number
   keepKrea2: boolean
+  keepTela: boolean
 }
 
 export interface ResidentStatus {
@@ -260,6 +261,7 @@ export interface ResidentStatus {
   startedAt: string | null
   lastUsedAt: string | null
   sdServerAvailable: boolean
+  telaServerAvailable: boolean
 }
 
 export interface EngineDoctorResult {

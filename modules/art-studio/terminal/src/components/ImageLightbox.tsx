@@ -7,7 +7,12 @@ export interface LightboxImage {
   downloadName?: string
 }
 
-export const ImageLightbox: React.FC<{ image: LightboxImage | null; onClose: () => void }> = ({ image, onClose }) => {
+export const ImageLightbox: React.FC<{
+  image: LightboxImage | null
+  onClose: () => void
+  onPrev?: () => void
+  onNext?: () => void
+}> = ({ image, onClose, onPrev, onNext }) => {
   const [scale, setScale] = useState(1)
   const [showPrompt, setShowPrompt] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -19,13 +24,15 @@ export const ImageLightbox: React.FC<{ image: LightboxImage | null; onClose: () 
     if (!image) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
+      if (e.key === 'ArrowLeft' && onPrev) onPrev()
+      if (e.key === 'ArrowRight' && onNext) onNext()
       if (e.key === '+' || e.key === '=') setScale((s) => Math.min(4, Number((s + 0.25).toFixed(2))))
       if (e.key === '-') setScale((s) => Math.max(0.25, Number((s - 0.25).toFixed(2))))
       if (e.key === '0') setScale(1)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [image, onClose])
+  }, [image, onClose, onPrev, onNext])
 
   if (!image) return null
 
@@ -34,6 +41,16 @@ export const ImageLightbox: React.FC<{ image: LightboxImage | null; onClose: () 
       <div className="lightbox-toolbar" onClick={(e) => e.stopPropagation()}>
         <div className="lightbox-title">{image.title || '图片高清预览'}</div>
         <div className="lightbox-controls">
+          {onPrev && (
+            <button type="button" className="btn btn-sm" onClick={onPrev} title="上一张 (←)">
+              ← 上一张
+            </button>
+          )}
+          {onNext && (
+            <button type="button" className="btn btn-sm" onClick={onNext} title="下一张 (→)">
+              下一张 →
+            </button>
+          )}
           <button type="button" className="btn btn-sm" onClick={() => setScale((s) => Math.max(0.25, Number((s - 0.25).toFixed(2))))}>
             −
           </button>

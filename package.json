@@ -11,6 +11,7 @@
     "build:server": "tsc --noEmit",
     "build": "pnpm run build:ui && pnpm run build:server",
     "pack": "node scripts/pack-release.mjs",
+    "test": "tsx --test tests/art-studio.test.ts",
     "start": "tsx modules/art-studio/server/index.ts",
     "type-check": "tsc --noEmit"
   },

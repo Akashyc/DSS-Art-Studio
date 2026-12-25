@@ -4,6 +4,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { DERIVED_ROOT, ENGINE_DIRS, MODEL_DIRS } from '../../config.js'
 import { assertDataFile, assertEngineBinary, assertModelFile, findEngineBinary } from '../../rules/validator.js'
+import { loadResidentSettings, residentManager } from '../resident.js'
 import type { EngineAdapter, EngineDoctorResult, EngineRunContext, EngineRunResult } from './types.js'
 
 const execFileAsync = promisify(execFile)
@@ -161,6 +162,44 @@ export const telaAdapter: EngineAdapter = {
       const height = request.height ?? (isVideo ? profile.tela.defaultVideoHeight : profile.tela.defaultImageHeight)
       const steps = request.steps ?? 4
       const seed = request.seed && request.seed > 0 ? request.seed : Math.floor(Math.random() * 2147483647)
+
+      // Optional resident warm-cache path via `tela serve` (single-frame txt2img without refs/loras)
+      const residentCfg = loadResidentSettings()
+      const hasRefsOrLoras = Boolean((request.refPaths && request.refPaths.length > 0) || (request.loras && request.loras.length > 0))
+      if (!isVideo && !request.dryRun && !hasRefsOrLoras && residentCfg.enabled && residentCfg.keepTela) {
+        try {
+          const { baseUrl } = await residentManager.ensureTelaServer(diffusionPath, profile.vramGb, onLog, signal)
+          const cmdPreview = `tela.exe serve (常驻热缓存) POST /v1/images/generations size=${width}x${height} steps=${steps} seed=${seed}`
+          onLog(`[Tela 常驻] 开始单帧生图推理（${width}×${height} · ${steps} 步 · seed=${seed}）...`)
+          const resp = await fetch(`${baseUrl}/v1/images/generations`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              prompt: request.prompt.trim(),
+              size: `${width}x${height}`,
+              steps,
+              seed,
+              response_format: 'b64_json'
+            }),
+            signal
+          })
+          if (!resp.ok) {
+            const errText = await resp.text().catch(() => '')
+            throw new Error(`HTTP ${resp.status} ${errText.slice(0, 160)}`)
+          }
+          const json = (await resp.json()) as { data?: Array<{ b64_json?: string }> }
+          const b64 = json.data?.[0]?.b64_json
+          if (!b64) throw new Error('tela serve 未返回有效图像数据')
+          fs.writeFileSync(outputFile, Buffer.from(b64, 'base64'))
+          residentManager.touchUsed()
+          onLog('[Tela 常驻] 单帧生图完成（模型继续保留热缓存）。')
+          return { outputPath: outputFile, mediaType: 'image', commandPreview: cmdPreview }
+        } catch (err) {
+          if (signal.aborted) throw new Error('任务已取消')
+          onLog(`[Tela 常驻] 常驻通道异常（${err instanceof Error ? err.message : String(err)}），自动回退到 tela.exe render 执行...`)
+          await residentManager.unloadAll('Tela 常驻异常回退')
+        }
+      }
 
       args.push(
         '--prompt',

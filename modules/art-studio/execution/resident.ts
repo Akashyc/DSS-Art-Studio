@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { ENGINE_DIRS, SETTINGS_ROOT, type EngineId } from '../config.js'
+import { DERIVED_ROOT, ENGINE_DIRS, MODEL_DIRS, SETTINGS_ROOT, type EngineId } from '../config.js'
 import { findEngineBinary } from '../rules/validator.js'
 
 export interface ResidentSettings {
@@ -11,6 +11,8 @@ export interface ResidentSettings {
   idleUnloadMinutes: number
   /** Krea2 使用 sd-server.exe 常驻热缓存（纯文生图免重复加载 13 GB 底模） */
   keepKrea2: boolean
+  /** Tela 使用 tela.exe serve 常驻热缓存（单帧生图免重复加载 H3 底模） */
+  keepTela: boolean
 }
 
 export interface ResidentStatus {
@@ -22,16 +24,19 @@ export interface ResidentStatus {
   startedAt: string | null
   lastUsedAt: string | null
   sdServerAvailable: boolean
+  telaServerAvailable: boolean
 }
 
 const DEFAULT_SETTINGS: ResidentSettings = {
   enabled: false,
   idleUnloadMinutes: 5,
-  keepKrea2: true
+  keepKrea2: true,
+  keepTela: true
 }
 
 const SETTINGS_FILE = path.join(SETTINGS_ROOT, 'resident-settings.json')
 const SD_SERVER_PORT = Number(process.env.DSS_ART_STUDIO_SD_PORT || 8737)
+const TELA_SERVER_PORT = Number(process.env.DSS_ART_STUDIO_TELA_PORT || 8738)
 
 export function loadResidentSettings(): ResidentSettings {
   try {
@@ -43,7 +48,8 @@ export function loadResidentSettings(): ResidentSettings {
           typeof parsed.idleUnloadMinutes === 'number' && parsed.idleUnloadMinutes >= 0
             ? Math.min(120, Math.round(parsed.idleUnloadMinutes))
             : DEFAULT_SETTINGS.idleUnloadMinutes,
-        keepKrea2: parsed.keepKrea2 !== false
+        keepKrea2: parsed.keepKrea2 !== false,
+        keepTela: parsed.keepTela !== false
       }
     }
   } catch {
@@ -60,12 +66,18 @@ export function saveResidentSettings(next: Partial<ResidentSettings>): ResidentS
       typeof next.idleUnloadMinutes === 'number' && next.idleUnloadMinutes >= 0
         ? Math.min(120, Math.round(next.idleUnloadMinutes))
         : cur.idleUnloadMinutes,
-    keepKrea2: next.keepKrea2 !== undefined ? Boolean(next.keepKrea2) : cur.keepKrea2
+    keepKrea2: next.keepKrea2 !== undefined ? Boolean(next.keepKrea2) : cur.keepKrea2,
+    keepTela: next.keepTela !== undefined ? Boolean(next.keepTela) : cur.keepTela
   }
   fs.mkdirSync(SETTINGS_ROOT, { recursive: true })
   fs.writeFileSync(SETTINGS_FILE, JSON.stringify(merged, null, 2), 'utf-8')
-  if (!merged.enabled || !merged.keepKrea2) {
-    void residentManager.unloadAll('用户关闭了常驻热缓存')
+  const st = residentManager.getStatus()
+  if (
+    !merged.enabled ||
+    (st.activeEngine === 'krea2' && !merged.keepKrea2) ||
+    (st.activeEngine === 'tela' && !merged.keepTela)
+  ) {
+    void residentManager.unloadAll('用户关闭了对应引擎的常驻热缓存')
   } else {
     residentManager.rescheduleIdleTimer()
   }
@@ -137,11 +149,12 @@ class ResidentEngineManager {
       settings,
       activeEngine: alive ? this.activeEngine : null,
       pid: alive ? this.child?.pid ?? null : null,
-      port: alive && this.activeEngine === 'krea2' ? SD_SERVER_PORT : null,
+      port: alive ? (this.activeEngine === 'krea2' ? SD_SERVER_PORT : this.activeEngine === 'tela' ? TELA_SERVER_PORT : null) : null,
       loadedModelLabel: alive ? this.loadedModelLabel : null,
       startedAt: alive ? this.startedAt : null,
       lastUsedAt: alive ? this.lastUsedAt : null,
-      sdServerAvailable: Boolean(findEngineBinary('krea2', 'sd-server.exe'))
+      sdServerAvailable: Boolean(findEngineBinary('krea2', 'sd-server.exe')),
+      telaServerAvailable: Boolean(findEngineBinary('tela', 'tela.exe'))
     }
   }
 
@@ -292,6 +305,123 @@ class ResidentEngineManager {
 
     await this.unloadAll('启动超时')
     throw new Error('sd-server.exe 启动超时（90s），已自动回退到单次 CLI 模式。')
+  }
+
+  async ensureTelaServer(
+    checkpointPath: string,
+    vramGb: number,
+    onLog: (line: string) => void,
+    signal: AbortSignal
+  ): Promise<{ baseUrl: string; reused: boolean }> {
+    const exe = findEngineBinary('tela', 'tela.exe')
+    if (!exe) {
+      throw new Error('未找到 tela.exe，无法启用 Tela 常驻热缓存。')
+    }
+
+    const sig = JSON.stringify(['tela', checkpointPath, vramGb])
+    const alive = Boolean(this.child && !this.child.killed && this.child.exitCode === null)
+    if (alive && this.activeEngine === 'tela' && this.signature === sig) {
+      try {
+        const probe = await fetch(`http://127.0.0.1:${TELA_SERVER_PORT}/v1/models`, {
+          signal: AbortSignal.timeout(2000)
+        })
+        if (probe.ok || probe.status === 404) {
+          this.lastUsedAt = new Date().toISOString()
+          this.rescheduleIdleTimer()
+          onLog(`[Tela 常驻] 命中热缓存（模型已在内存中，跳过冷加载！）`)
+          return { baseUrl: `http://127.0.0.1:${TELA_SERVER_PORT}`, reused: true }
+        }
+      } catch {
+        // fall through to restart
+      }
+    }
+
+    if (this.child) {
+      onLog('[Tela 常驻] 正在释放旧常驻进程并启动 Tela 常驻服务...')
+      await this.unloadAll('切换常驻至 Tela')
+    }
+
+    const { idleUnloadMinutes } = loadResidentSettings()
+    const cacheDir = path.join(DERIVED_ROOT, 'tela-cache')
+    fs.mkdirSync(cacheDir, { recursive: true })
+    const args: string[] = [
+      'serve',
+      '--models', MODEL_DIRS.tela,
+      '--checkpoint', checkpointPath,
+      '--listen', `127.0.0.1:${TELA_SERVER_PORT}`
+    ]
+    if (idleUnloadMinutes > 0) {
+      args.push('--idle-unload-seconds', String(idleUnloadMinutes * 60))
+    }
+
+    onLog(`[Tela 常驻] 首次冷启动 tela.exe serve（127.0.0.1:${TELA_SERVER_PORT}）...`)
+    const exeDir = path.dirname(exe)
+    const proc = spawn(exe, args, {
+      cwd: exeDir,
+      env: {
+        ...process.env,
+        PATH: `${exeDir};${ENGINE_DIRS.tela};${process.env.PATH || ''}`,
+        COMFYUI_MODELS: 'off',
+        HF_HUB_CACHE: 'off',
+        TELA_MODELS: MODEL_DIRS.tela,
+        TELA_CACHE: cacheDir,
+        TELA_VRAM_BUDGET: `${vramGb}gb`,
+        TELA_OFFLINE: '1'
+      },
+      windowsHide: true
+    })
+
+    let earlyExit: number | null = null
+    const stderrTail: string[] = []
+    const capture = (chunk: Buffer) => {
+      for (const line of chunk.toString('utf-8').split(/\r?\n/)) {
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        stderrTail.push(trimmed)
+        if (stderrTail.length > 20) stderrTail.shift()
+      }
+    }
+    proc.stdout.on('data', capture)
+    proc.stderr.on('data', capture)
+    proc.once('close', (code) => {
+      earlyExit = code ?? -1
+      if (this.child === proc) this.killSync()
+    })
+
+    this.child = proc
+    this.activeEngine = 'tela'
+    this.signature = sig
+    this.loadedModelLabel = path.basename(checkpointPath)
+    this.startedAt = new Date().toISOString()
+    this.lastUsedAt = this.startedAt
+
+    const deadline = Date.now() + 60_000
+    while (Date.now() < deadline) {
+      if (signal.aborted) {
+        await this.unloadAll('任务取消')
+        throw new Error('任务已取消')
+      }
+      if (earlyExit !== null) {
+        throw new Error(`tela serve 启动失败（退出码 ${earlyExit}）：${stderrTail.slice(-3).join(' | ')}`)
+      }
+      try {
+        const res = await fetch(`http://127.0.0.1:${TELA_SERVER_PORT}/v1/models`, {
+          signal: AbortSignal.timeout(1500)
+        })
+        if (res.ok || res.status === 404) {
+          this.lastUsedAt = new Date().toISOString()
+          this.rescheduleIdleTimer()
+          onLog(`[Tela 常驻] tela serve 就绪！`)
+          return { baseUrl: `http://127.0.0.1:${TELA_SERVER_PORT}`, reused: false }
+        }
+      } catch {
+        // booting
+      }
+      await new Promise((r) => setTimeout(r, 500))
+    }
+
+    await this.unloadAll('启动超时')
+    throw new Error('tela serve 启动超时（60s），已自动回退到单次 CLI 模式。')
   }
 
   touchUsed() {

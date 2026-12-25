@@ -12,6 +12,8 @@ import type {
 import { MaskCanvas } from './MaskCanvas'
 import type { LightboxImage } from './ImageLightbox'
 import type { UseLoraPayload } from './LoraCenterPanel'
+import { LoraPickerModal } from './LoraPickerModal'
+import { TaskQueueSidebar } from './TaskQueueSidebar'
 
 export interface ChainedInput {
   engine: EngineId
@@ -38,6 +40,7 @@ interface StudioPanelProps {
   onToast: (msg: string) => void
   onGoAssets: () => void
   onPreviewImage: (img: LightboxImage) => void
+  isActiveTab?: boolean
 }
 
 const ENGINE_META: Record<EngineId, { title: string; subtitle: string; modes: Array<{ id: TaskMode; label: string }> }> = {
@@ -85,7 +88,8 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   onConsumeReplay,
   onToast,
   onGoAssets,
-  onPreviewImage
+  onPreviewImage,
+  isActiveTab = true
 }) => {
   const [engine, setEngine] = useState<EngineId>('tela')
   const [mode, setMode] = useState<TaskMode>('tela-image')
@@ -98,8 +102,6 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   const [loras, setLoras] = useState<Array<{ file: string; strength: number; enabled?: boolean }>>([])
   const [loraPickerOpen, setLoraPickerOpen] = useState(false)
   const [loraPickerTargetIdx, setLoraPickerTargetIdx] = useState<number | null>(null)
-  const [loraPickerCategory, setLoraPickerCategory] = useState('全部')
-  const [loraPickerSearch, setLoraPickerSearch] = useState('')
   const [showBatch, setShowBatch] = useState(false)
   const [batchType, setBatchType] = useState<'lora-strength' | 'steps'>('lora-strength')
   const [batchValues, setBatchValues] = useState('0.4, 0.75, 1.1')
@@ -108,6 +110,8 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
 
   const [prompt, setPrompt] = useState('一间雨夜书店，橱窗里留着一盏温暖的台灯，窗台上趴着一只橘色小猫，电影级柔和光影')
   const [negativePrompt, setNegativePrompt] = useState('')
+  const [showNegPrompt, setShowNegPrompt] = useState(false)
+  const [refDragOver, setRefDragOver] = useState(false)
   const [width, setWidth] = useState(768)
   const [height, setHeight] = useState(1024)
   const [steps, setSteps] = useState(4)
@@ -308,38 +312,8 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
 
   const favSet = useMemo(() => new Set(favorites), [favorites])
 
-  const pickerCategories = useMemo(() => {
-    const set = new Set<string>(['全部', '★ 已收藏'])
-    for (const f of localModels?.loras || []) {
-      set.add(f.category || '未分类')
-    }
-    return Array.from(set)
-  }, [localModels?.loras])
-
-  const filteredPickerLoras = useMemo(() => {
-    const q = loraPickerSearch.trim().toLowerCase()
-    const list = (localModels?.loras || []).filter((f) => {
-      const cat = f.category || '未分类'
-      if (loraPickerCategory === '★ 已收藏' && !favSet.has(`${engine}:${f.filename}`)) return false
-      if (loraPickerCategory !== '全部' && loraPickerCategory !== '★ 已收藏' && cat !== loraPickerCategory) return false
-      if (!q) return true
-      return (
-        (f.displayName || '').toLowerCase().includes(q) ||
-        f.filename.toLowerCase().includes(q) ||
-        (f.triggerWords || []).some((w) => w.toLowerCase().includes(q))
-      )
-    })
-    return list.sort((a, b) => {
-      const fa = favSet.has(`${engine}:${a.filename}`) ? 0 : 1
-      const fb = favSet.has(`${engine}:${b.filename}`) ? 0 : 1
-      return fa - fb
-    })
-  }, [localModels?.loras, loraPickerCategory, loraPickerSearch, favSet, engine])
-
   const openLoraPicker = (targetIdx: number | null) => {
     setLoraPickerTargetIdx(targetIdx)
-    setLoraPickerCategory('全部')
-    setLoraPickerSearch('')
     setLoraPickerOpen(true)
   }
 
@@ -599,9 +573,69 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     return Boolean(engEntry?.installed)
   }
 
+  const anyEngineReady = engineReady('tela') || engineReady('krea2') || engineReady('moss')
+
+  // Keyboard shortcuts (Ctrl+Enter to submit, Esc to close modals, Ctrl+V to paste reference image)
+  useEffect(() => {
+    if (!isActiveTab) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (loraPickerOpen) setLoraPickerOpen(false)
+        if (showBatch) setShowBatch(false)
+        if (showRecipes) setShowRecipes(false)
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !submitting) {
+        e.preventDefault()
+        void handleSubmit(false)
+      }
+    }
+    const onPaste = (e: ClipboardEvent) => {
+      const supportsRef = mode === 'krea2-ref' || mode === 'moss-ref-edit' || mode === 'tela-image'
+      if (!supportsRef || !e.clipboardData) return
+      const files: File[] = []
+      for (const item of Array.from(e.clipboardData.items)) {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const f = item.getAsFile()
+          if (f) files.push(f)
+        }
+      }
+      if (files.length > 0) {
+        e.preventDefault()
+        for (const f of files.slice(0, 4)) {
+          void handleFileUpload(f, (u) => setRefInputs((prev) => [...prev.slice(0, 3), u]))
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('paste', onPaste)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('paste', onPaste)
+    }
+  }, [isActiveTab, loraPickerOpen, showBatch, showRecipes, submitting, mode, handleSubmit])
+
   return (
     <div className="grid-studio">
       <div>
+        {inventory && !anyEngineReady && (
+          <div className="card" style={{ marginBottom: 16, borderColor: 'var(--accent)', background: 'linear-gradient(135deg, var(--accent-soft), var(--bg-card))' }}>
+            <div className="card-header" style={{ marginBottom: 8 }}>
+              <div>
+                <h2 className="card-title">欢迎使用 DSS 艺术工坊 · 3 步快速上手</h2>
+                <p className="card-sub">当前尚未检测到已安装的本地推理引擎，按下面 3 步即可开始本机出图：</p>
+              </div>
+              <button type="button" className="btn btn-sm btn-primary" onClick={onGoAssets}>
+                立即前往「引擎与模型」→
+              </button>
+            </div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-dim)', lineHeight: 1.75 }}>
+              1. 在「引擎与模型」配置本机代理（如需）并一键下载任意引擎包（推荐先装 Krea2 或 Tela）；<br />
+              2. 一键下载对应推荐底模，或将已有模型放入提示的 <code>data/models/</code> 目录并点「重新扫描」；<br />
+              3. 回到创作台输入提示词，按 <code>Ctrl+Enter</code> 即可生成！
+            </div>
+          </div>
+        )}
+
         <div className="engine-strip">
           {(['tela', 'krea2', 'moss'] as EngineId[]).map((id) => {
             const ready = engineReady(id)
@@ -736,7 +770,27 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
           {mode !== 'tela-upscale' && (
             <div className="field">
               <div className="field-label">
-                <span>创作提示词 (Prompt)</span>
+                <span>创作提示词 (Prompt · 支持 Ctrl+Enter 快速提交)</span>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ padding: '2px 8px', fontSize: 11.5 }}
+                    onClick={() => setShowNegPrompt((v) => !v)}
+                  >
+                    {showNegPrompt ? '收起负面词' : '+ 负面提示词'}
+                  </button>
+                  {prompt && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      style={{ padding: '2px 8px', fontSize: 11.5 }}
+                      onClick={() => setPrompt('')}
+                    >
+                      清空
+                    </button>
+                  )}
+                </div>
               </div>
               <textarea
                 className="textarea"
@@ -744,6 +798,17 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder="描述你想要的画面、光影、人物动作或修改要求..."
               />
+              {showNegPrompt && (
+                <div style={{ marginTop: 8 }}>
+                  <div className="field-label">负面提示词 (Negative Prompt · 可选)</div>
+                  <input
+                    className="input"
+                    value={negativePrompt}
+                    onChange={(e) => setNegativePrompt(e.target.value)}
+                    placeholder="例如 blurry, low quality, extra fingers, watermark..."
+                  />
+                </div>
+              )}
             </div>
           )}
 
@@ -925,9 +990,31 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
 
           {/* 参考图（Krea2 参考 / MOSS 多图参考 / Tela 参考） */}
           {(mode === 'krea2-ref' || mode === 'moss-ref-edit' || mode === 'tela-image') && (
-            <div className="field">
+            <div
+              className="field"
+              style={
+                refDragOver
+                  ? { outline: '2px dashed var(--accent)', outlineOffset: 4, borderRadius: 10, padding: 6 }
+                  : undefined
+              }
+              onDragOver={(e) => {
+                e.preventDefault()
+                setRefDragOver(true)
+              }}
+              onDragLeave={() => setRefDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault()
+                setRefDragOver(false)
+                const files = Array.from(e.dataTransfer.files || [])
+                  .filter((f) => f.type.startsWith('image/'))
+                  .slice(0, 4)
+                for (const f of files) {
+                  void handleFileUpload(f, (u) => setRefInputs((prev) => [...prev.slice(0, 3), u]))
+                }
+              }}
+            >
               <div className="field-label">
-                <span>参考图（可选，MOSS 多图编辑支持 1–4 张）</span>
+                <span>参考图（可选 · 支持拖入图片或 Ctrl+V 直接粘贴，最多 4 张）</span>
                 <label className="btn btn-sm">
                   + 添加参考图
                   <input
@@ -1229,340 +1316,33 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
         </div>
       </div>
 
-      {/* 右侧：单卡串行队列（默认进度条，支持清理与联动删图） */}
-      <div className="card">
-        <div className="card-header">
-          <div>
-            <h3 className="card-title">单卡串行任务队列</h3>
-            <p className="card-sub">8 GB 显存一次运行一个任务，切换引擎前自动释放显存</p>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span className="badge badge-info">
-              {tasks.filter((t) => t.status === 'running' || t.status === 'queued').length} 进行中
-            </span>
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={() => setActiveOnlyQueue((v) => !v)}
-            >
-              {activeOnlyQueue ? '显示最近记录' : '仅看进行中'}
-            </button>
-            {tasks.some((t) => t.status !== 'running' && t.status !== 'queued') && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={async () => {
-                  await api.clearFinishedTasks()
-                  onToast('已清空已结束的任务记录')
-                }}
-              >
-                清空已结束
-              </button>
-            )}
-          </div>
-        </div>
+      {/* 右侧：单卡串行队列（抽离组件） */}
+      <TaskQueueSidebar
+        tasks={tasks}
+        activeOnlyQueue={activeOnlyQueue}
+        expandedTaskId={expandedTaskId}
+        onToggleActiveOnly={() => setActiveOnlyQueue((v) => !v)}
+        onToggleExpand={(id) => setExpandedTaskId(expandedTaskId === id ? null : id)}
+        formatElapsed={formatElapsed}
+        onPreviewImage={onPreviewImage}
+        onToast={onToast}
+      />
 
-        {(() => {
-          const visibleTasks = activeOnlyQueue
-            ? tasks.filter((t) => t.status === 'running' || t.status === 'queued')
-            : tasks.slice(0, 8)
-          if (visibleTasks.length === 0) {
-            return (
-              <p className="card-sub" style={{ padding: '32px 0', textAlign: 'center' }}>
-                {activeOnlyQueue
-                  ? '当前没有排队或运行中的任务。已完成的作品都保存在「作品版本库」。'
-                  : '暂无任务。可以先点「仅参数预检」验证参数，或直接发起创作。'}
-              </p>
-            )
-          }
-          return (
-            <div className="task-list">
-              {visibleTasks.map((t) => {
-                const statusLabel =
-                  t.status === 'completed'
-                    ? '已完成'
-                    : t.status === 'running'
-                      ? '生成中'
-                      : t.status === 'queued'
-                        ? '排队中'
-                        : t.status === 'cancelled'
-                          ? '已取消'
-                          : '失败'
-                const badgeClass =
-                  t.status === 'completed'
-                    ? 'badge-ok'
-                    : t.status === 'failed'
-                      ? 'badge-err'
-                      : t.status === 'running'
-                        ? 'badge-info'
-                        : 'badge-warn'
-                const isOpen = expandedTaskId === t.id
-                const isFinished = t.status !== 'queued' && t.status !== 'running'
-                const pct =
-                  t.status === 'completed'
-                    ? 100
-                    : t.status === 'running'
-                      ? Math.max(8, t.progress ?? 15)
-                      : 0
-                const shortErr = t.error
-                  ? (t.error.split(/(?:\r?\n|tela:|error:)/i).pop()?.trim() || t.error).slice(0, 160)
-                  : ''
-
-                return (
-                  <div key={t.id} className="task-item">
-                    <div className="task-head">
-                      <div className="task-title-wrap">
-                        <div className="task-title">
-                          {t.request.engine.toUpperCase()} · {t.request.mode} {t.request.dryRun ? '(预检)' : ''}
-                        </div>
-                        <div className="task-prompt" title={t.request.prompt}>
-                          {t.request.prompt || t.id}
-                        </div>
-                      </div>
-                      <div className="task-actions">
-                        <span className={`badge ${badgeClass}`}>{statusLabel}</span>
-                        {(t.status === 'queued' || t.status === 'running') && (
-                          <button type="button" className="btn btn-sm btn-danger" onClick={() => api.cancelTask(t.id)}>
-                            取消
-                          </button>
-                        )}
-                        {isFinished && (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost"
-                            title="移除此条记录（不影响已保存的作品）"
-                            style={{ padding: '2px 7px' }}
-                            onClick={() => api.removeTask(t.id)}
-                          >
-                            ×
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {(t.status === 'running' || t.status === 'queued') && (
-                      <div>
-                        <div className="task-progress-row">
-                          <span>{t.stage || (t.status === 'queued' ? '排队等待显卡...' : '正在推理生成...')}</span>
-                          <span>{t.status === 'running' ? `${pct}%` : '等待中'}</span>
-                        </div>
-                        <div className="progress-track" style={{ marginTop: 5 }}>
-                          <div
-                            className={`progress-fill ${t.status === 'running' ? 'indeterminate' : ''}`}
-                            style={{ width: `${Math.max(t.status === 'running' ? 12 : 0, pct)}%` }}
-                          />
-                        </div>
-                      </div>
-                    )}
-
-                    {shortErr && (
-                      <div style={{ color: 'var(--err)', fontSize: 12, lineHeight: 1.45 }}>
-                        {shortErr}
-                      </div>
-                    )}
-
-                    {t.version && (
-                      <div>
-                        {t.version.mediaType === 'image' ? (
-                          <img
-                            className="task-thumb"
-                            src={`/files/outputs/${t.version.relativePath}`}
-                            alt={t.version.id}
-                            title="点击放大查看原图"
-                            onClick={() =>
-                              onPreviewImage({
-                                url: `/files/outputs/${t.version!.relativePath}`,
-                                title: `${t.version!.engine.toUpperCase()} · ${t.version!.id}`,
-                                prompt: t.version!.prompt,
-                                downloadName: t.version!.filename
-                              })
-                            }
-                          />
-                        ) : (
-                          <video
-                            className="task-thumb"
-                            src={`/files/outputs/${t.version.relativePath}`}
-                            controls
-                          />
-                        )}
-                        {t.extraVersions && t.extraVersions.length > 0 && (
-                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6, marginTop: 6 }}>
-                            {t.extraVersions.map((ev, i) => (
-                              <img
-                                key={ev.id}
-                                src={`/files/outputs/${ev.relativePath}`}
-                                alt={`连抽第 ${i + 2} 张`}
-                                style={{ width: '100%', aspectRatio: '3 / 4', objectFit: 'cover', borderRadius: 6, cursor: 'pointer', border: '1px solid var(--border)' }}
-                                onClick={() =>
-                                  onPreviewImage({
-                                    url: `/files/outputs/${ev.relativePath}`,
-                                    title: `${ev.engine.toUpperCase()} · ${ev.id}（第 ${i + 2} 张）`,
-                                    prompt: ev.prompt,
-                                    downloadName: ev.filename
-                                  })
-                                }
-                              />
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: 11.5, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
-                        {t.status === 'running'
-                          ? `已耗时 ${formatElapsed(t)}`
-                          : t.status === 'queued'
-                            ? '排队等待中'
-                            : `耗时 ${formatElapsed(t)}${t.version ? ' · 点击图片可放大' : ''}`}
-                      </span>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-ghost"
-                        style={{ padding: '2px 7px', fontSize: 11 }}
-                        onClick={() => setExpandedTaskId(isOpen ? null : t.id)}
-                      >
-                        {isOpen ? '收起诊断' : '诊断详情'}
-                      </button>
-                    </div>
-
-                    {isOpen && <div className="log-box">{t.logs.join('\n') || '暂无诊断记录'}</div>}
-                  </div>
-                )
-              })}
-            </div>
-          )
-        })()}
-      </div>
-
-      {loraPickerOpen && (
-        <div className="modal-backdrop" onClick={() => setLoraPickerOpen(false)}>
-          <div className="picker-modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="card-header" style={{ marginBottom: 10 }}>
-              <div>
-                <h3 className="card-title">
-                  {loraPickerTargetIdx !== null
-                    ? `更换 ${engine.toUpperCase()} LoRA（第 ${loraPickerTargetIdx + 1} 槽位）`
-                    : `可视化挑选 ${engine.toUpperCase()} LoRA（点击海报即可添加或取消）`}
-                </h3>
-                <p className="card-sub">
-                  共 {filteredPickerLoras.length} 个可选 · 收藏项自动置顶 · 当前已挂 {loras.filter((l) => l.file).length} 个
-                </p>
-              </div>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <input
-                  className="input"
-                  style={{ width: 240, padding: '7px 11px' }}
-                  placeholder="搜索中文名、文件名或触发词..."
-                  value={loraPickerSearch}
-                  onChange={(e) => setLoraPickerSearch(e.target.value)}
-                />
-                <button type="button" className="btn btn-sm btn-primary" onClick={() => setLoraPickerOpen(false)}>
-                  完成 ({loras.filter((l) => l.file).length})
-                </button>
-              </div>
-            </div>
-
-            <div className="size-chips">
-              {pickerCategories.map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  className={`size-chip ${loraPickerCategory === cat ? 'active' : ''}`}
-                  onClick={() => setLoraPickerCategory(cat)}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
-
-            <div className="picker-modal-body">
-              {filteredPickerLoras.length === 0 ? (
-                <div style={{ textAlign: 'center', padding: 48, color: 'var(--text-muted)', fontSize: 13 }}>
-                  当前筛选条件下暂无 {engine.toUpperCase()} 本地 LoRA
-                </div>
-              ) : (
-                <div className="civitai-grid picker-grid">
-                  {filteredPickerLoras.map((item) => {
-                    const titleText = item.displayName || item.filename
-                    const isPicked = loras.some((l) => l.file === item.filename)
-                    const isFav = favSet.has(`${engine}:${item.filename}`)
-                    const triggerText = item.triggerWords?.join(', ') || ''
-                    return (
-                      <div
-                        key={item.filename}
-                        className={`poster-card ${isPicked ? 'selected' : ''}`}
-                        style={{ cursor: 'pointer' }}
-                        onClick={() => handlePickLoraFromModal(item.filename, titleText)}
-                      >
-                        {item.previewUrl ? (
-                          <img className="poster-img" src={item.previewUrl} alt={titleText} />
-                        ) : (
-                          <div className="poster-placeholder">
-                            <span className="poster-chip">{item.category || 'LoRA'}</span>
-                            <div className="poster-placeholder-title">{titleText.replace(/^\[[^\]]+\]\s*/, '')}</div>
-                          </div>
-                        )}
-
-                        <div className="poster-top-left">
-                          <span className="poster-chip">{item.category || 'LoRA'}</span>
-                          {isPicked && <span className="poster-chip ok">✓ 已选用</span>}
-                        </div>
-
-                        {isFav && (
-                          <span
-                            className="fav-star-btn active"
-                            style={{ pointerEvents: 'none' }}
-                            title="已收藏"
-                          >
-                            ★
-                          </span>
-                        )}
-
-                        <div className="poster-overlay">
-                          <div className="poster-title" title={titleText}>{titleText}</div>
-                          <div className="poster-meta">
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                              {item.filename.split('/').pop()}
-                            </span>
-                            <span>{(item.sizeBytes / 1024 / 1024).toFixed(0)} MB</span>
-                          </div>
-                          <div className="poster-actions">
-                            <button
-                              type="button"
-                              className={`poster-btn ${isPicked ? 'danger' : 'primary'}`}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                handlePickLoraFromModal(item.filename, titleText)
-                              }}
-                            >
-                              {loraPickerTargetIdx !== null ? '选这个' : isPicked ? '取消选用' : '+ 选用'}
-                            </button>
-                            {triggerText && (
-                              <button
-                                type="button"
-                                className="poster-btn"
-                                title={`追加触发词：${triggerText}`}
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  setPrompt((prev) => (prev.includes(triggerText) ? prev : `${prev}${prev.trim() ? ', ' : ''}${triggerText}`))
-                                  onToast(`已将触发词追加到提示词框！`)
-                                }}
-                              >
-                                + 触发词
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* 可视化 3:4 LoRA 海报选择弹窗（抽离组件） */}
+      <LoraPickerModal
+        open={loraPickerOpen}
+        engine={engine}
+        targetIdx={loraPickerTargetIdx}
+        availableLoras={localModels?.loras || []}
+        selectedFiles={loras.map((l) => l.file).filter(Boolean)}
+        favSet={favSet}
+        onPick={handlePickLoraFromModal}
+        onAppendTrigger={(triggerText) => {
+          setPrompt((prev) => (prev.includes(triggerText) ? prev : `${prev}${prev.trim() ? ', ' : ''}${triggerText}`))
+          onToast('已将触发词追加到提示词框！')
+        }}
+        onClose={() => setLoraPickerOpen(false)}
+      />
     </div>
   )
 }

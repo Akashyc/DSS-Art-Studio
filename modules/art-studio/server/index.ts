@@ -750,6 +750,17 @@ const server = http.createServer(async (req, res) => {
       const full = assertInsideRoot(path.join(INPUTS_ROOT, rel), INPUTS_ROOT, '输入素材')
       return serveFile(res, full, req)
     }
+    if (req.method === 'GET' && pathname.startsWith('/files/data/')) {
+      const rel = pathname.slice('/files/data/'.length)
+      const ext = path.extname(rel).toLowerCase()
+      if (!['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.avif', '.mp4', '.webm'].includes(ext)) {
+        res.writeHead(403)
+        res.end('Forbidden')
+        return
+      }
+      const full = assertInsideRoot(path.join(DATA_ROOT, rel), DATA_ROOT, '工坊素材')
+      return serveFile(res, full, req)
+    }
 
     // Serve built Web UI
     if (req.method === 'GET') {

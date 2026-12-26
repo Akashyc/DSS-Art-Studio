@@ -272,7 +272,24 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     onConsumeLora()
   }, [pendingLora])
 
-  // Receive full parameter replay from Gallery
+  const pathToPreviewUrl = (fullPath: string): string => {
+    const norm = fullPath.replace(/\\/g, '/')
+    const inputsIdx = norm.toLowerCase().lastIndexOf('/data/inputs/')
+    if (inputsIdx >= 0) {
+      return `/files/inputs/${norm.slice(inputsIdx + '/data/inputs/'.length)}`
+    }
+    const outputsIdx = norm.toLowerCase().lastIndexOf('/data/outputs/')
+    if (outputsIdx >= 0) {
+      return `/files/outputs/${norm.slice(outputsIdx + '/data/outputs/'.length)}`
+    }
+    const dataIdx = norm.toLowerCase().lastIndexOf('/data/')
+    if (dataIdx >= 0) {
+      return `/files/data/${norm.slice(dataIdx + '/data/'.length)}`
+    }
+    return `/files/inputs/${norm.split('/').pop() || ''}`
+  }
+
+  // Receive full recipe replay from Gallery
   useEffect(() => {
     if (!replayVersion) return
     const p = replayVersion.params as Record<string, unknown>
@@ -280,7 +297,12 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     setEngine(replayVersion.engine)
     setMode(replayVersion.mode)
     setPrompt(replayVersion.prompt || String(p.prompt || ''))
-    if (typeof p.negativePrompt === 'string') setNegativePrompt(p.negativePrompt)
+    if (typeof p.negativePrompt === 'string') {
+      setNegativePrompt(p.negativePrompt)
+      if (p.negativePrompt.trim()) setShowNegPrompt(true)
+    } else {
+      setNegativePrompt('')
+    }
     if (typeof p.width === 'number') setWidth(p.width)
     if (typeof p.height === 'number') setHeight(p.height)
     if (typeof p.steps === 'number') setSteps(p.steps)
@@ -294,9 +316,40 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     setSeed(resolvedSeed)
     if (typeof p.frames === 'number') setFrames(p.frames)
     if (typeof p.denoise === 'number') setDenoise(p.denoise)
+    if (typeof p.referenceMaxEdge === 'number') setReferenceMaxEdge(p.referenceMaxEdge)
     if (typeof p.diffusionFile === 'string') setDiffusionFile(p.diffusionFile)
     if (typeof p.textEncoderFile === 'string') setTextEncoderFile(p.textEncoderFile)
     if (typeof p.vaeFile === 'string') setVaeFile(p.vaeFile)
+    if (Array.isArray(p.refPaths) && p.refPaths.length > 0) {
+      setRefInputs(
+        (p.refPaths as unknown[])
+          .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          .map((rp) => ({ path: rp, url: pathToPreviewUrl(rp) }))
+      )
+    } else {
+      setRefInputs([])
+    }
+    if (typeof p.canvasPath === 'string' && p.canvasPath) {
+      setCanvasInput({ path: p.canvasPath, url: pathToPreviewUrl(p.canvasPath) })
+    } else {
+      setCanvasInput(null)
+    }
+    setMaskPath(typeof p.maskPath === 'string' ? p.maskPath : '')
+    if (typeof p.firstFramePath === 'string' && p.firstFramePath) {
+      setFirstFrame({ path: p.firstFramePath, url: pathToPreviewUrl(p.firstFramePath) })
+    } else {
+      setFirstFrame(null)
+    }
+    if (typeof p.lastFramePath === 'string' && p.lastFramePath) {
+      setLastFrame({ path: p.lastFramePath, url: pathToPreviewUrl(p.lastFramePath) })
+    } else {
+      setLastFrame(null)
+    }
+    if (typeof p.upscaleInputPath === 'string' && p.upscaleInputPath) {
+      setUpscaleInput({ path: p.upscaleInputPath, url: pathToPreviewUrl(p.upscaleInputPath) })
+    } else {
+      setUpscaleInput(null)
+    }
     if (Array.isArray(p.loras)) {
       setLoras(
         (p.loras as Array<{ file: string; strength: number }>).map((l) => ({

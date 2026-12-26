@@ -326,7 +326,7 @@ export const App: React.FC = () => {
               onReplay={(version) => {
                 setReplayVersion(version)
                 setTab('studio')
-                showToast(`已复现作品 ${version.id} 的全部创作参数！`)
+                showToast(`已复现作品 ${version.id} 的完整创作配方！`)
               }}
               onRefresh={async () => setGallery(await api.listGallery())}
               onToast={showToast}

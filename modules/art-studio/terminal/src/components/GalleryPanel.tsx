@@ -328,7 +328,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                   </div>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 'auto', paddingTop: 6 }}>
                     <button type="button" className="btn btn-sm btn-primary" onClick={() => onReplay(item)}>
-                      复现参数
+                      复现配方
                     </button>
                     {item.mediaType === 'image' && (
                       <>

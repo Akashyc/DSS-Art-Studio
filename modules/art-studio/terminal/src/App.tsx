@@ -80,6 +80,7 @@ export const App: React.FC = () => {
   const [replayVersion, setReplayVersion] = useState<ArtworkVersion | null>(null)
   const [loraDownloads, setLoraDownloads] = useState<LoraDownloadJob[]>([])
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null)
+  const [lightboxScope, setLightboxScope] = useState<ArtworkVersion[] | null>(null)
   const [toast, setToast] = useState<string>('')
 
   useEffect(() => {
@@ -330,7 +331,10 @@ export const App: React.FC = () => {
               }}
               onRefresh={async () => setGallery(await api.listGallery())}
               onToast={showToast}
-              onPreviewImage={setLightboxImage}
+              onPreviewImage={(img, scope) => {
+                setLightboxScope(scope || null)
+                setLightboxImage(img)
+              }}
             />
           )}
           {tab === 'mcp' && <AgentMcpPanel onToast={showToast} />}
@@ -338,7 +342,8 @@ export const App: React.FC = () => {
       </main>
 
       {(() => {
-        const imageItems = gallery.filter((g) => g.mediaType === 'image')
+        const sourceList = lightboxScope ?? gallery
+        const imageItems = sourceList.filter((g) => g.mediaType === 'image')
         const curIdx = lightboxImage
           ? imageItems.findIndex((g) => `/files/outputs/${g.relativePath}` === lightboxImage.url)
           : -1
@@ -355,7 +360,10 @@ export const App: React.FC = () => {
         return (
           <ImageLightbox
             image={lightboxImage}
-            onClose={() => setLightboxImage(null)}
+            onClose={() => {
+              setLightboxImage(null)
+              setLightboxScope(null)
+            }}
             onPrev={curIdx > 0 ? () => openByIdx(curIdx - 1) : undefined}
             onNext={curIdx >= 0 && curIdx < imageItems.length - 1 ? () => openByIdx(curIdx + 1) : undefined}
           />

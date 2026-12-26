@@ -41,6 +41,16 @@ import { taskQueue } from '../execution/queue.js'
 import { loadResidentSettings, residentManager, saveResidentSettings } from '../execution/resident.js'
 import { sampleSystemResources } from '../execution/resources.js'
 import {
+  createAlbum,
+  deleteAlbum,
+  listAlbumsForClient,
+  lockAllAlbums,
+  modifyAlbumItems,
+  pruneDeletedArtworkFromAlbums,
+  unlockAlbum,
+  updateAlbum
+} from '../execution/albums.js'
+import {
   deleteArtworkVersion,
   ensureArtworkThumb,
   getActiveOutputRoot,
@@ -446,8 +456,65 @@ const server = http.createServer(async (req, res) => {
       const ok = deleteArtworkVersion(id)
       if (ok) {
         taskQueue.removeByVersionId(id)
+        pruneDeletedArtworkFromAlbums(id)
       }
       return sendJson(res, 200, { ok })
+    }
+
+    // Albums (相册归类 / 隐藏相册 / 密码加密相册)
+    const parseAlbumTokens = (): string[] =>
+      String(req.headers['x-album-tokens'] || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+
+    if (req.method === 'GET' && pathname === '/api/albums') {
+      return sendJson(res, 200, listAlbumsForClient(parseAlbumTokens()))
+    }
+    if (req.method === 'POST' && pathname === '/api/albums') {
+      const body = await readJsonBody<{ name: string; description?: string; hidden?: boolean; password?: string }>(req)
+      const album = createAlbum(body)
+      return sendJson(res, 200, { album, ...listAlbumsForClient(parseAlbumTokens()) })
+    }
+    if (req.method === 'POST' && pathname === '/api/albums/lock-all') {
+      lockAllAlbums(parseAlbumTokens())
+      return sendJson(res, 200, { ok: true, ...listAlbumsForClient([]) })
+    }
+    if (req.method === 'POST' && pathname.startsWith('/api/albums/') && pathname.endsWith('/unlock')) {
+      const id = decodeURIComponent(pathname.slice('/api/albums/'.length, -'/unlock'.length))
+      const body = await readJsonBody<{ password?: string }>(req)
+      const result = unlockAlbum(id, body.password || '')
+      if (!result.ok) return sendJson(res, 403, { error: result.error || '密码错误' })
+      const nextTokens = result.token ? [...parseAlbumTokens(), result.token] : parseAlbumTokens()
+      return sendJson(res, 200, { ok: true, token: result.token, album: result.album, ...listAlbumsForClient(nextTokens) })
+    }
+    if (req.method === 'POST' && pathname.startsWith('/api/albums/') && pathname.endsWith('/items')) {
+      const id = decodeURIComponent(pathname.slice('/api/albums/'.length, -'/items'.length))
+      const body = await readJsonBody<{ action: 'add' | 'remove'; artworkIds: string[] }>(req)
+      const tokens = parseAlbumTokens()
+      const album = modifyAlbumItems(id, body.action === 'remove' ? 'remove' : 'add', body.artworkIds || [], tokens)
+      return sendJson(res, 200, { album, ...listAlbumsForClient(tokens) })
+    }
+    if (req.method === 'PATCH' && pathname.startsWith('/api/albums/')) {
+      const id = decodeURIComponent(pathname.slice('/api/albums/'.length))
+      const body = await readJsonBody<{
+        name?: string
+        description?: string
+        hidden?: boolean
+        coverArtworkId?: string | null
+        password?: string
+        currentPassword?: string
+        removePassword?: boolean
+      }>(req)
+      const tokens = parseAlbumTokens()
+      const album = updateAlbum(id, body, tokens)
+      return sendJson(res, 200, { album, ...listAlbumsForClient(tokens) })
+    }
+    if (req.method === 'DELETE' && pathname.startsWith('/api/albums/')) {
+      const id = decodeURIComponent(pathname.slice('/api/albums/'.length))
+      const tokens = parseAlbumTokens()
+      const ok = deleteAlbum(id, tokens)
+      return sendJson(res, 200, { ok, ...listAlbumsForClient(tokens) })
     }
 
     // LoRA Hub (Curated + Live Hugging Face Online Search & Download)

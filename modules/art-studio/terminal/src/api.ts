@@ -1,9 +1,11 @@
 import type {
+  AlbumsListResponse,
   ArtworkVersion,
   AssetInventoryResponse,
   DownloadState,
   EngineDoctorResult,
   EngineId,
+  GalleryAlbum,
   HardwareProfile,
   LoraDownloadJob,
   OnlineLoraItem,
@@ -98,6 +100,59 @@ export const api = {
   listGallery: () => requestJson<ArtworkVersion[]>('/api/gallery'),
   deleteGalleryItem: (id: string) =>
     requestJson('/api/gallery/' + encodeURIComponent(id), { method: 'DELETE' }),
+  listAlbums: (tokens: string[] = []) =>
+    requestJson<AlbumsListResponse>('/api/albums', {
+      headers: tokens.length ? { 'X-Album-Tokens': tokens.join(',') } : undefined
+    }),
+  createAlbum: (payload: { name: string; description?: string; hidden?: boolean; password?: string }, tokens: string[] = []) =>
+    requestJson<AlbumsListResponse & { album: GalleryAlbum }>('/api/albums', {
+      method: 'POST',
+      headers: tokens.length ? { 'X-Album-Tokens': tokens.join(',') } : undefined,
+      body: JSON.stringify(payload)
+    }),
+  updateAlbum: (
+    id: string,
+    payload: {
+      name?: string
+      description?: string
+      hidden?: boolean
+      coverArtworkId?: string | null
+      password?: string
+      currentPassword?: string
+      removePassword?: boolean
+    },
+    tokens: string[] = []
+  ) =>
+    requestJson<AlbumsListResponse & { album: GalleryAlbum }>('/api/albums/' + encodeURIComponent(id), {
+      method: 'PATCH',
+      headers: tokens.length ? { 'X-Album-Tokens': tokens.join(',') } : undefined,
+      body: JSON.stringify(payload)
+    }),
+  deleteAlbum: (id: string, tokens: string[] = []) =>
+    requestJson<AlbumsListResponse & { ok: boolean }>('/api/albums/' + encodeURIComponent(id), {
+      method: 'DELETE',
+      headers: tokens.length ? { 'X-Album-Tokens': tokens.join(',') } : undefined
+    }),
+  modifyAlbumItems: (id: string, action: 'add' | 'remove', artworkIds: string[], tokens: string[] = []) =>
+    requestJson<AlbumsListResponse & { album: GalleryAlbum }>(`/api/albums/${encodeURIComponent(id)}/items`, {
+      method: 'POST',
+      headers: tokens.length ? { 'X-Album-Tokens': tokens.join(',') } : undefined,
+      body: JSON.stringify({ action, artworkIds })
+    }),
+  unlockAlbum: (id: string, password: string, tokens: string[] = []) =>
+    requestJson<AlbumsListResponse & { ok: boolean; token?: string; album?: GalleryAlbum }>(
+      `/api/albums/${encodeURIComponent(id)}/unlock`,
+      {
+        method: 'POST',
+        headers: tokens.length ? { 'X-Album-Tokens': tokens.join(',') } : undefined,
+        body: JSON.stringify({ password })
+      }
+    ),
+  lockAllAlbums: (tokens: string[] = []) =>
+    requestJson<AlbumsListResponse & { ok: boolean }>('/api/albums/lock-all', {
+      method: 'POST',
+      headers: tokens.length ? { 'X-Album-Tokens': tokens.join(',') } : undefined
+    }),
   getCuratedLoras: (engine?: EngineId) =>
     requestJson<{ items: OnlineLoraItem[]; downloads: LoraDownloadJob[] }>(
       '/api/loras/curated' + (engine ? `?engine=${engine}` : '')

@@ -4,6 +4,16 @@ import os from 'node:os'
 import path from 'node:path'
 import { after, describe, it } from 'node:test'
 import { DATA_ROOT } from '../modules/art-studio/config.js'
+import {
+  createAlbum,
+  deleteAlbum,
+  listAlbumsForClient,
+  lockAllAlbums,
+  modifyAlbumItems,
+  pruneDeletedArtworkFromAlbums,
+  unlockAlbum,
+  updateAlbum
+} from '../modules/art-studio/execution/albums.js'
 import { loadResidentSettings, residentManager, saveResidentSettings } from '../modules/art-studio/execution/resident.js'
 import { deleteArtworkVersion, getArtworkVersion } from '../modules/art-studio/execution/versions.js'
 import { HARDWARE_PROFILES } from '../modules/art-studio/rules/hardware.js'
@@ -84,5 +94,71 @@ describe('DSS-Art-Studio 常驻热缓存配置', () => {
     const status = residentManager.getStatus()
     assert.equal(status.settings.idleUnloadMinutes, 10)
     assert.equal(status.activeEngine, null)
+  })
+})
+
+describe('DSS-Art-Studio 作品相册、隐藏与密码加密保护', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dss-art-albums-'))
+  const albumsFile = path.join(tmpDir, 'albums.json')
+
+  after(() => {
+    lockAllAlbums()
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    } catch {
+      // ignore
+    }
+  })
+
+  it('支持新建普通/隐藏/加密相册，未解锁时不泄露封面与作品 ID，解锁与一键上锁生效', () => {
+    const pub = createAlbum({ name: '角色立绘', description: '公开角色合集' }, albumsFile)
+    const vault = createAlbum({ name: '私密收藏', hidden: true, password: 'my-secret-pass' }, albumsFile)
+
+    assert.equal(pub.locked, false)
+    assert.equal(vault.hidden, true)
+    assert.equal(vault.locked, true)
+    assert.equal(vault.unlocked, false)
+
+    modifyAlbumItems(pub.id, 'add', ['art-001', 'art-002'], [], albumsFile)
+    // 即使加密相册未解锁，仍支持直接把作品收入相册
+    modifyAlbumItems(vault.id, 'add', ['art-003', 'art-004'], [], albumsFile)
+
+    // 未解锁前：隐藏/加密相册里的作品被列入 protectedArtworkIds，且加密相册不返回真实 artworkIds 与封面
+    const lockedList = listAlbumsForClient([], albumsFile)
+    assert.equal(lockedList.hiddenCount, 1)
+    assert.deepEqual(new Set(lockedList.protectedArtworkIds), new Set(['art-003', 'art-004']))
+    const lockedVault = lockedList.albums.find((a) => a.id === vault.id)!
+    assert.equal(lockedVault.artworkCount, 2)
+    assert.deepEqual(lockedVault.artworkIds, [])
+    assert.equal(lockedVault.coverArtworkId, undefined)
+
+    // 错误密码被拒
+    const bad = unlockAlbum(vault.id, 'wrong-pass', albumsFile)
+    assert.equal(bad.ok, false)
+
+    // 正确密码解锁后拿到会话 token 并可见作品列表
+    const ok = unlockAlbum(vault.id, 'my-secret-pass', albumsFile)
+    assert.equal(ok.ok, true)
+    assert.ok(ok.token)
+    assert.deepEqual(ok.album?.artworkIds, ['art-003', 'art-004'])
+
+    const unlockedList = listAlbumsForClient([ok.token!], albumsFile)
+    assert.equal(unlockedList.unlockedCount, 1)
+    assert.equal(unlockedList.albums.find((a) => a.id === vault.id)?.unlocked, true)
+
+    // 作品删除时同步清理相册引用
+    pruneDeletedArtworkFromAlbums('art-004', albumsFile)
+    assert.deepEqual(listAlbumsForClient([ok.token!], albumsFile).albums.find((a) => a.id === vault.id)?.artworkIds, ['art-003'])
+
+    // 修改密码 / 取消加密
+    updateAlbum(vault.id, { name: '私密画册', removePassword: true }, [ok.token!], albumsFile)
+    const afterRemovePwd = listAlbumsForClient([], albumsFile).albums.find((a) => a.id === vault.id)!
+    assert.equal(afterRemovePwd.name, '私密画册')
+    assert.equal(afterRemovePwd.locked, false)
+
+    // 一键上锁 & 删除相册
+    lockAllAlbums()
+    assert.equal(deleteAlbum(pub.id, [], undefined, albumsFile), true)
+    assert.equal(listAlbumsForClient([], albumsFile).albums.length, 1)
   })
 })

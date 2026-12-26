@@ -228,6 +228,27 @@ export interface ArtworkVersion {
   engineCommand?: string
 }
 
+export interface GalleryAlbum {
+  id: string
+  name: string
+  description: string
+  coverArtworkId?: string
+  artworkIds: string[]
+  artworkCount: number
+  hidden: boolean
+  locked: boolean
+  unlocked: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface AlbumsListResponse {
+  albums: GalleryAlbum[]
+  protectedArtworkIds: string[]
+  hiddenCount: number
+  unlockedCount: number
+}
+
 export interface StudioTask {
   id: string
   createdAt: string

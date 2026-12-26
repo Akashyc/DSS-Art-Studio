@@ -11,6 +11,7 @@ import { telaAdapter } from './engines/tela.js'
 import type { EngineAdapter, EngineDoctorResult } from './engines/types.js'
 import { residentManager } from './resident.js'
 import { sampleSystemResources } from './resources.js'
+import { trainingManager } from './trainer.js'
 import { allocateVersionDir, saveArtworkMeta, type ArtworkVersion } from './versions.js'
 
 export type TaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
@@ -132,6 +133,9 @@ class SingleGpuQueue extends EventEmitter {
   }
 
   submit(request: GenerationRequest): StudioTask {
+    if (!request.dryRun && trainingManager.isRunning()) {
+      throw new Error('当前正在运行 LoRA 训练任务（独占 8 GB 显存），请等待训练完成或停止训练后再发起生图。')
+    }
     const profile = loadActiveHardwareProfile()
     validateGenerationRequest(request, profile)
 

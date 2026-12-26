@@ -15,6 +15,7 @@ import {
   updateAlbum
 } from '../modules/art-studio/execution/albums.js'
 import { loadResidentSettings, residentManager, saveResidentSettings } from '../modules/art-studio/execution/resident.js'
+import { addDatasetImage, applyTriggerToDataset, createDataset, deleteDataset } from '../modules/art-studio/execution/training-datasets.js'
 import { deleteArtworkVersion, getArtworkVersion } from '../modules/art-studio/execution/versions.js'
 import { HARDWARE_PROFILES } from '../modules/art-studio/rules/hardware.js'
 import { assertInsideRoot, validateGenerationRequest, ValidationError } from '../modules/art-studio/rules/validator.js'
@@ -94,6 +95,27 @@ describe('DSS-Art-Studio 常驻热缓存配置', () => {
     const status = residentManager.getStatus()
     assert.equal(status.settings.idleUnloadMinutes, 10)
     assert.equal(status.activeEngine, null)
+  })
+})
+
+describe('DSS-Art-Studio 训练集管理与触发词写入', () => {
+  let dsId = ''
+  after(() => {
+    if (dsId) deleteDataset(dsId)
+  })
+
+  it('可创建训练集、添加图片、批量写入触发词并安全清理', () => {
+    const ds = createDataset('测试人物集', 'character', 'test_oc_v1')
+    dsId = ds.id
+    assert.equal(ds.imageCount, 0)
+
+    const updated = addDatasetImage(ds.id, 'sample1.png', Buffer.from([0x89, 0x50, 0x4e, 0x47]), 'smiling portrait')
+    assert.equal(updated.imageCount, 1)
+    assert.equal(updated.captionedCount, 1)
+    assert.match(updated.images[0].caption, /^test_oc_v1, smiling portrait$/)
+
+    const triggered = applyTriggerToDataset(ds.id, 'new_trig')
+    assert.match(triggered.images[0].caption, /new_trig/)
   })
 })
 

@@ -1,9 +1,12 @@
 import { execFileSync } from 'node:child_process'
 
 export const CIVITAI_CREDENTIAL_TARGET = 'DSS-Art-Studio-Civitai'
+export const VISION_CREDENTIAL_TARGET = 'DSS-Art-Studio-VisionAPI'
 
 let cachedKey: string | null | undefined = undefined
 let cachedSource: 'env' | 'windows-credential' | 'none' = 'none'
+let cachedVisionKey: string | null | undefined = undefined
+let cachedVisionSource: 'env' | 'windows-credential' | 'none' = 'none'
 
 function readWindowsGenericCredential(targetName: string): string | null {
   if (process.platform !== 'win32') return null
@@ -92,5 +95,37 @@ export function getCivitaiAuthStatus(): { configured: boolean; source: 'env' | '
     configured: Boolean(cachedKey),
     source: cachedSource,
     targetName: CIVITAI_CREDENTIAL_TARGET
+  }
+}
+
+export function refreshVisionApiKey(): { configured: boolean; source: 'env' | 'windows-credential' | 'none'; targetName: string } {
+  const envKey = (process.env.VISION_API_KEY || process.env.OPENAI_API_KEY || '').trim()
+  if (envKey) {
+    cachedVisionKey = envKey
+    cachedVisionSource = 'env'
+    return { configured: true, source: 'env', targetName: VISION_CREDENTIAL_TARGET }
+  }
+  const winKey = readWindowsGenericCredential(VISION_CREDENTIAL_TARGET)
+  if (winKey) {
+    cachedVisionKey = winKey
+    cachedVisionSource = 'windows-credential'
+    return { configured: true, source: 'windows-credential', targetName: VISION_CREDENTIAL_TARGET }
+  }
+  cachedVisionKey = null
+  cachedVisionSource = 'none'
+  return { configured: false, source: 'none', targetName: VISION_CREDENTIAL_TARGET }
+}
+
+export function getVisionApiKey(): string | null {
+  if (cachedVisionKey === undefined) refreshVisionApiKey()
+  return cachedVisionKey ?? null
+}
+
+export function getVisionAuthStatus(): { configured: boolean; source: 'env' | 'windows-credential' | 'none'; targetName: string } {
+  if (cachedVisionKey === undefined) return refreshVisionApiKey()
+  return {
+    configured: Boolean(cachedVisionKey),
+    source: cachedVisionSource,
+    targetName: VISION_CREDENTIAL_TARGET
   }
 }

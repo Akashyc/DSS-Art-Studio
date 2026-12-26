@@ -5,17 +5,19 @@ import http from 'node:http'
 import path from 'node:path'
 import {
   DATA_ROOT,
+  DATASETS_ROOT,
   INPUTS_ROOT,
   MODEL_DIRS,
   OUTPUTS_ROOT,
   PROJECT_ROOT,
   SERVER_HOST,
   SERVER_PORT,
+  TRAINING_RUNS_ROOT,
   WEB_DIST_ROOT,
   type EngineId
 } from '../config.js'
 import { getFullAssetInventory } from '../execution/assets.js'
-import { getCivitaiAuthStatus, refreshCivitaiApiKey } from '../execution/credentials.js'
+import { getCivitaiAuthStatus, getVisionAuthStatus, refreshCivitaiApiKey, refreshVisionApiKey } from '../execution/credentials.js'
 import {
   downloadManager,
   loadProxySettings,
@@ -40,6 +42,24 @@ import {
 import { taskQueue } from '../execution/queue.js'
 import { loadResidentSettings, residentManager, saveResidentSettings } from '../execution/resident.js'
 import { sampleSystemResources } from '../execution/resources.js'
+import { trainingManager, type TrainRequest } from '../execution/trainer.js'
+import {
+  addDatasetImage,
+  applyTriggerToDataset,
+  autoCaptionDataset,
+  createDataset,
+  deleteDataset,
+  deleteDatasetImage,
+  getDataset,
+  importGalleryToDataset,
+  listDatasets,
+  loadCaptionConfig,
+  saveCaptionConfig,
+  updateDatasetMeta,
+  updateImageCaption,
+  type DatasetKind,
+  type VisionCaptionConfig
+} from '../execution/training-datasets.js'
 import {
   createAlbum,
   deleteAlbum,
@@ -159,6 +179,9 @@ loraDownloader.on('inventory-changed', () => broadcast('inventory', getFullAsset
 taskQueue.on('task', (task) => broadcast('task', task))
 taskQueue.on('tasks-sync', (tasks) => broadcast('tasks-sync', tasks))
 taskQueue.on('gallery-changed', (version) => broadcast('gallery', version))
+trainingManager.on('run', (run) => broadcast('training-run', run))
+trainingManager.on('env', (env) => broadcast('training-env', env))
+trainingManager.on('inventory-changed', () => broadcast('inventory', getFullAssetInventory()))
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -747,6 +770,96 @@ const server = http.createServer(async (req, res) => {
       })
     }
 
+    // ===================== LoRA Training & Datasets =====================
+    if (req.method === 'GET' && pathname === '/api/training/env') {
+      return sendJson(res, 200, {
+        ...trainingManager.getEnvStatus(),
+        captionConfig: loadCaptionConfig(),
+        visionAuth: getVisionAuthStatus()
+      })
+    }
+    if (req.method === 'POST' && pathname === '/api/training/env/install') {
+      const body = await readJsonBody<{ target?: 'all' | 'moss' | 'krea2' }>(req)
+      const status = await trainingManager.installEnv(body.target || 'all')
+      return sendJson(res, 200, status)
+    }
+    if (req.method === 'POST' && pathname === '/api/training/caption-config') {
+      const body = await readJsonBody<Partial<VisionCaptionConfig>>(req)
+      const saved = saveCaptionConfig(body)
+      return sendJson(res, 200, { captionConfig: saved, visionAuth: refreshVisionApiKey() })
+    }
+    if (req.method === 'POST' && pathname === '/api/training/vision-auth/refresh') {
+      return sendJson(res, 200, refreshVisionApiKey())
+    }
+    if (req.method === 'GET' && pathname === '/api/training/datasets') {
+      return sendJson(res, 200, listDatasets())
+    }
+    if (req.method === 'POST' && pathname === '/api/training/datasets') {
+      const body = await readJsonBody<{ name: string; kind: DatasetKind; triggerWord: string }>(req)
+      return sendJson(res, 200, createDataset(body.name || '', body.kind === 'style' ? 'style' : 'character', body.triggerWord || ''))
+    }
+    if (req.method === 'DELETE' && pathname.startsWith('/api/training/datasets/')) {
+      const id = pathname.slice('/api/training/datasets/'.length)
+      return sendJson(res, 200, { ok: deleteDataset(id) })
+    }
+    if (req.method === 'POST' && pathname === '/api/training/datasets/upload') {
+      const datasetId = url.searchParams.get('datasetId') || ''
+      const filename = path.basename(url.searchParams.get('filename') || 'sample.png')
+      const chunks: Buffer[] = []
+      let total = 0
+      for await (const chunk of req) {
+        const b = chunk as Buffer
+        total += b.length
+        if (total > 50 * 1024 * 1024) return sendJson(res, 413, { error: '单张训练图超过 50 MB 上限。' })
+        chunks.push(b)
+      }
+      const ds = addDatasetImage(datasetId, filename, Buffer.concat(chunks))
+      return sendJson(res, 200, ds)
+    }
+    if (req.method === 'POST' && pathname === '/api/training/datasets/import-gallery') {
+      const body = await readJsonBody<{ datasetId: string; versionIds: string[] }>(req)
+      return sendJson(res, 200, importGalleryToDataset(body.datasetId, Array.isArray(body.versionIds) ? body.versionIds : []))
+    }
+    if (req.method === 'POST' && pathname === '/api/training/datasets/caption') {
+      const body = await readJsonBody<{ datasetId: string; filename: string; caption: string }>(req)
+      return sendJson(res, 200, updateImageCaption(body.datasetId, body.filename, body.caption || ''))
+    }
+    if (req.method === 'POST' && pathname === '/api/training/datasets/delete-image') {
+      const body = await readJsonBody<{ datasetId: string; filename: string }>(req)
+      return sendJson(res, 200, deleteDatasetImage(body.datasetId, body.filename))
+    }
+    if (req.method === 'POST' && pathname === '/api/training/datasets/apply-trigger') {
+      const body = await readJsonBody<{ datasetId: string; triggerWord: string }>(req)
+      return sendJson(res, 200, applyTriggerToDataset(body.datasetId, body.triggerWord || ''))
+    }
+    if (req.method === 'POST' && pathname === '/api/training/datasets/auto-caption') {
+      const body = await readJsonBody<{ datasetId: string; overwrite?: boolean }>(req)
+      const resCap = await autoCaptionDataset(body.datasetId, Boolean(body.overwrite))
+      return sendJson(res, 200, resCap)
+    }
+    if (req.method === 'POST' && pathname === '/api/training/datasets/meta') {
+      const body = await readJsonBody<{ datasetId: string; name?: string; kind?: DatasetKind; triggerWord?: string }>(req)
+      return sendJson(res, 200, updateDatasetMeta(body.datasetId, body))
+    }
+    if (req.method === 'GET' && pathname === '/api/training/runs') {
+      return sendJson(res, 200, trainingManager.listRuns())
+    }
+    if (req.method === 'POST' && pathname === '/api/training/runs') {
+      const body = await readJsonBody<TrainRequest>(req)
+      if (!body.exportOnly && taskQueue.list().some((t) => t.status === 'running' || t.status === 'queued')) {
+        return sendJson(res, 409, { error: '当前单卡生图队列正在运行任务，请等待出图完成后再启动 LoRA 训练。' })
+      }
+      const run = await trainingManager.startRun(body)
+      return sendJson(res, 200, run)
+    }
+    if (req.method === 'POST' && pathname === '/api/training/runs/cancel') {
+      return sendJson(res, 200, { ok: trainingManager.cancelActive() })
+    }
+    if (req.method === 'POST' && pathname === '/api/training/runs/import-lora') {
+      const body = await readJsonBody<{ runId: string; checkpointRel: string; customName?: string; sampleRel?: string }>(req)
+      return sendJson(res, 200, trainingManager.importCheckpointToLoraCenter(body.runId, body.checkpointRel, body.customName, body.sampleRel))
+    }
+
     // Recipes
     if (req.method === 'GET' && pathname === '/api/recipes') {
       return sendJson(res, 200, listRecipes())
@@ -810,6 +923,16 @@ const server = http.createServer(async (req, res) => {
       const rel = pathname.slice('/files/outputs/'.length)
       const outputRoot = getActiveOutputRoot()
       const full = assertInsideRoot(path.join(outputRoot, rel), outputRoot, '作品文件')
+      return serveFile(res, full, req)
+    }
+    if (req.method === 'GET' && pathname.startsWith('/files/datasets/')) {
+      const rest = pathname.slice('/files/datasets/'.length)
+      const full = assertInsideRoot(path.join(DATASETS_ROOT, ...rest.split('/')), DATASETS_ROOT, '训练集图片')
+      return serveFile(res, full, req)
+    }
+    if (req.method === 'GET' && pathname.startsWith('/files/training-runs/')) {
+      const rest = pathname.slice('/files/training-runs/'.length)
+      const full = assertInsideRoot(path.join(TRAINING_RUNS_ROOT, ...rest.split('/')), TRAINING_RUNS_ROOT, '训练样张')
       return serveFile(res, full, req)
     }
     if (req.method === 'GET' && pathname.startsWith('/files/inputs/')) {

@@ -317,9 +317,16 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     if (typeof p.frames === 'number') setFrames(p.frames)
     if (typeof p.denoise === 'number') setDenoise(p.denoise)
     if (typeof p.referenceMaxEdge === 'number') setReferenceMaxEdge(p.referenceMaxEdge)
-    if (typeof p.diffusionFile === 'string') setDiffusionFile(p.diffusionFile)
-    if (typeof p.textEncoderFile === 'string') setTextEncoderFile(p.textEncoderFile)
-    if (typeof p.vaeFile === 'string') setVaeFile(p.vaeFile)
+    const targetEnginePresets = (inventory?.presets || []).filter((pr) => pr.engine === replayVersion.engine)
+    const matchedPreset =
+      (typeof p.presetId === 'string' && p.presetId !== 'custom'
+        ? targetEnginePresets.find((pr) => pr.id === p.presetId)
+        : undefined) ||
+      targetEnginePresets.find((pr) => pr.ready) ||
+      targetEnginePresets[0]
+    setDiffusionFile(typeof p.diffusionFile === 'string' && p.diffusionFile ? p.diffusionFile : matchedPreset?.diffusionFile || '')
+    setTextEncoderFile(typeof p.textEncoderFile === 'string' && p.textEncoderFile ? p.textEncoderFile : matchedPreset?.textEncoderFile || '')
+    setVaeFile(typeof p.vaeFile === 'string' && p.vaeFile ? p.vaeFile : matchedPreset?.vaeFile || '')
     if (Array.isArray(p.refPaths) && p.refPaths.length > 0) {
       setRefInputs(
         (p.refPaths as unknown[])
@@ -361,8 +368,9 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     } else {
       setLoras([])
     }
-    setPairingMode(p.presetId && p.presetId !== 'custom' ? 'recommended' : 'custom')
-    if (typeof p.presetId === 'string' && p.presetId !== 'custom') setSelectedPresetId(p.presetId)
+    const isRecommended = Boolean((p.presetId && p.presetId !== 'custom') || (!p.diffusionFile && matchedPreset))
+    setPairingMode(isRecommended ? 'recommended' : 'custom')
+    if (matchedPreset) setSelectedPresetId(matchedPreset.id)
     onConsumeReplay()
   }, [replayVersion])
 

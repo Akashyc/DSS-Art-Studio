@@ -5,6 +5,7 @@ import { AssetLibrary } from './components/AssetLibrary'
 import { GalleryPanel } from './components/GalleryPanel'
 import { ImageLightbox, type LightboxImage } from './components/ImageLightbox'
 import { LoraCenterPanel, type UseLoraPayload } from './components/LoraCenterPanel'
+import { LoraTrainingPanel } from './components/LoraTrainingPanel'
 import { StudioPanel, type ChainedInput } from './components/StudioPanel'
 import type {
   ArtworkVersion,
@@ -14,11 +15,13 @@ import type {
   LoraDownloadJob,
   StudioRecipe,
   StudioTask,
-  SystemResources
+  SystemResources,
+  TrainerEnvStatus,
+  TrainingRun
 } from './types'
 import { playCompletionChime } from './utils/sound'
 
-type TabId = 'studio' | 'loras' | 'assets' | 'gallery' | 'mcp'
+type TabId = 'studio' | 'loras' | 'training' | 'assets' | 'gallery' | 'mcp'
 type ThemeMode = 'dark' | 'light'
 
 class PanelErrorBoundary extends React.Component<
@@ -79,6 +82,8 @@ export const App: React.FC = () => {
   const [pendingLora, setPendingLora] = useState<UseLoraPayload | null>(null)
   const [replayVersion, setReplayVersion] = useState<ArtworkVersion | null>(null)
   const [loraDownloads, setLoraDownloads] = useState<LoraDownloadJob[]>([])
+  const [trainingRuns, setTrainingRuns] = useState<TrainingRun[]>([])
+  const [trainerEnv, setTrainerEnv] = useState<TrainerEnvStatus | null>(null)
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null)
   const [lightboxScope, setLightboxScope] = useState<ArtworkVersion[] | null>(null)
   const [toast, setToast] = useState<string>('')
@@ -163,6 +168,14 @@ export const App: React.FC = () => {
         playCompletionChime()
       }
     })
+    es.addEventListener('training-run', (e) => {
+      const run = JSON.parse((e as MessageEvent).data) as TrainingRun
+      setTrainingRuns((prev) => [run, ...prev.filter((x) => x.id !== run.id)])
+    })
+    es.addEventListener('training-env', (e) => {
+      const env = JSON.parse((e as MessageEvent).data) as TrainerEnvStatus
+      setTrainerEnv((prev) => ({ ...(prev || env), ...env }))
+    })
 
     return () => {
       window.clearInterval(timer)
@@ -199,6 +212,9 @@ export const App: React.FC = () => {
           </button>
           <button type="button" className={`nav-tab ${tab === 'loras' ? 'active' : ''}`} onClick={() => setTab('loras')}>
             LoRA 中心
+          </button>
+          <button type="button" className={`nav-tab ${tab === 'training' ? 'active' : ''}`} onClick={() => setTab('training')}>
+            LoRA 训练
           </button>
           <button type="button" className={`nav-tab ${tab === 'mcp' ? 'active' : ''}`} onClick={() => setTab('mcp')}>
             Agent 连接
@@ -335,6 +351,17 @@ export const App: React.FC = () => {
                 setLightboxScope(scope || null)
                 setLightboxImage(img)
               }}
+            />
+          )}
+          {tab === 'training' && (
+            <LoraTrainingPanel
+              gallery={gallery}
+              trainingRuns={trainingRuns}
+              trainerEnv={trainerEnv}
+              onRefreshEnv={async () => setTrainerEnv(await api.getTrainingEnv())}
+              onRefreshRuns={async () => setTrainingRuns(await api.listTrainingRuns())}
+              onPreviewImage={setLightboxImage}
+              onToast={showToast}
             />
           )}
           {tab === 'mcp' && <AgentMcpPanel onToast={showToast} />}

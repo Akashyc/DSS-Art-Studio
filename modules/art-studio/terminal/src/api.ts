@@ -203,5 +203,65 @@ export const api = {
     requestJson<StudioRecipe>('/api/recipes', { method: 'POST', body: JSON.stringify(payload) }),
   deleteRecipe: (id: string) => requestJson('/api/recipes/' + encodeURIComponent(id), { method: 'DELETE' }),
   importRecipes: (recipes: StudioRecipe[]) =>
-    requestJson<StudioRecipe[]>('/api/recipes/import', { method: 'POST', body: JSON.stringify({ recipes }) })
+    requestJson<StudioRecipe[]>('/api/recipes/import', { method: 'POST', body: JSON.stringify({ recipes }) }),
+  getTrainingEnv: () => requestJson<import('./types').TrainerEnvStatus>('/api/training/env'),
+  installTrainingEnv: (target: 'all' | 'moss' | 'krea2' = 'all') =>
+    requestJson<import('./types').TrainerEnvStatus>('/api/training/env/install', {
+      method: 'POST',
+      body: JSON.stringify({ target })
+    }),
+  saveCaptionConfig: (cfg: Partial<import('./types').VisionCaptionConfig>) =>
+    requestJson<{ captionConfig: import('./types').VisionCaptionConfig; visionAuth: { configured: boolean; source: string; targetName: string } }>(
+      '/api/training/caption-config',
+      { method: 'POST', body: JSON.stringify(cfg) }
+    ),
+  refreshVisionAuth: () =>
+    requestJson<{ configured: boolean; source: string; targetName: string }>('/api/training/vision-auth/refresh', {
+      method: 'POST'
+    }),
+  listDatasets: () => requestJson<import('./types').TrainingDataset[]>('/api/training/datasets'),
+  createDataset: (name: string, kind: 'character' | 'style', triggerWord: string) =>
+    requestJson<import('./types').TrainingDataset>('/api/training/datasets', {
+      method: 'POST',
+      body: JSON.stringify({ name, kind, triggerWord })
+    }),
+  deleteDataset: (id: string) =>
+    requestJson<{ ok: boolean }>('/api/training/datasets/' + encodeURIComponent(id), { method: 'DELETE' }),
+  importGalleryToDataset: (datasetId: string, versionIds: string[]) =>
+    requestJson<{ dataset: import('./types').TrainingDataset; imported: number }>('/api/training/datasets/import-gallery', {
+      method: 'POST',
+      body: JSON.stringify({ datasetId, versionIds })
+    }),
+  updateImageCaption: (datasetId: string, filename: string, caption: string) =>
+    requestJson<import('./types').TrainingDataset>('/api/training/datasets/caption', {
+      method: 'POST',
+      body: JSON.stringify({ datasetId, filename, caption })
+    }),
+  deleteDatasetImage: (datasetId: string, filename: string) =>
+    requestJson<import('./types').TrainingDataset>('/api/training/datasets/delete-image', {
+      method: 'POST',
+      body: JSON.stringify({ datasetId, filename })
+    }),
+  applyTriggerToDataset: (datasetId: string, triggerWord: string) =>
+    requestJson<import('./types').TrainingDataset>('/api/training/datasets/apply-trigger', {
+      method: 'POST',
+      body: JSON.stringify({ datasetId, triggerWord })
+    }),
+  autoCaptionDataset: (datasetId: string, overwrite = false) =>
+    requestJson<{ dataset: import('./types').TrainingDataset; updated: number; errors: string[] }>(
+      '/api/training/datasets/auto-caption',
+      { method: 'POST', body: JSON.stringify({ datasetId, overwrite }) }
+    ),
+  listTrainingRuns: () => requestJson<import('./types').TrainingRun[]>('/api/training/runs'),
+  startTrainingRun: (payload: Record<string, unknown>) =>
+    requestJson<import('./types').TrainingRun>('/api/training/runs', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  cancelTrainingRun: () => requestJson<{ ok: boolean }>('/api/training/runs/cancel', { method: 'POST' }),
+  importCheckpointToLoraCenter: (runId: string, checkpointRel: string, customName?: string, sampleRel?: string) =>
+    requestJson<{ destFile: string; relPath: string }>('/api/training/runs/import-lora', {
+      method: 'POST',
+      body: JSON.stringify({ runId, checkpointRel, customName, sampleRel })
+    })
 }

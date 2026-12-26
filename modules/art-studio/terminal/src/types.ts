@@ -293,3 +293,76 @@ export interface EngineDoctorResult {
   summary: string
   details: string
 }
+
+export interface DatasetImageItem {
+  filename: string
+  url: string
+  caption: string
+  sizeBytes: number
+}
+
+export interface TrainingDataset {
+  id: string
+  name: string
+  kind: 'character' | 'style'
+  triggerWord: string
+  createdAt: string
+  updatedAt: string
+  imageCount: number
+  captionedCount: number
+  images: DatasetImageItem[]
+}
+
+export interface VisionCaptionConfig {
+  mode: 'local' | 'openai-api'
+  apiBaseUrl: string
+  apiModel: string
+  localModelId: string
+  language: 'en' | 'zh'
+}
+
+export interface TrainerEnvStatus {
+  trainersRoot: string
+  venvReady: boolean
+  pythonPath: string | null
+  aiToolkitReady: boolean
+  musubiReady: boolean
+  installing: boolean
+  installLogs: string[]
+  installError?: string
+  captionConfig?: VisionCaptionConfig
+  visionAuth?: { configured: boolean; source: string; targetName: string }
+}
+
+export interface TrainingRun {
+  id: string
+  createdAt: string
+  startedAt?: string
+  finishedAt?: string
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'exported'
+  request: {
+    name: string
+    engine: 'moss' | 'krea2'
+    datasetId: string
+    presetKind: 'character' | 'style'
+    triggerWord: string
+    steps: number
+    rank: number
+    learningRate: number
+    resolution: number
+    saveEvery: number
+    sampleEvery: number
+    samplePrompt?: string
+    blocksToSwap?: number
+    exportOnly?: boolean
+  }
+  currentStep: number
+  totalSteps: number
+  loss?: number
+  stage: string
+  logs: string[]
+  error?: string
+  runDir: string
+  checkpoints: Array<{ filename: string; sizeBytes: number; step?: number; imported?: boolean }>
+  samples: Array<{ filename: string; url: string }>
+}

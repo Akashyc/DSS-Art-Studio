@@ -192,6 +192,7 @@ export const api = {
     targetSubdir?: string
     triggerWords?: string[]
     previewUrl?: string
+    guideUrl?: string
   }) => requestJson<LoraDownloadJob>('/api/loras/download', { method: 'POST', body: JSON.stringify(payload) }),
   cancelOnlineLora: (id: string) =>
     requestJson('/api/loras/cancel', { method: 'POST', body: JSON.stringify({ id }) }),

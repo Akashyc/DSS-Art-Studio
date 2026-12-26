@@ -194,7 +194,8 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
         filename: item.filename,
         targetSubdir: item.targetSubdir,
         triggerWords: item.triggerWords,
-        previewUrl: item.previewUrl
+        previewUrl: item.previewUrl,
+        guideUrl: item.guideUrl
       })
       onToast(`开始下载 LoRA：${item.name}（将自动保存封面与触发词）`)
     } catch (e) {
@@ -541,6 +542,31 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                         触发词
                       </button>
                     )}
+                    {(() => {
+                      const cleanStem = (item.filename.split('/').pop() || '')
+                        .replace(/\.safetensors$/i, '')
+                        .replace(/\s*\(\d+\)$/, '')
+                        .replace(/[_-]+/g, ' ')
+                        .trim()
+                      const href =
+                        item.sourceUrl ||
+                        (item.category === '线上下载' && cleanStem
+                          ? `https://civitai.com/models?query=${encodeURIComponent(cleanStem)}`
+                          : undefined)
+                      if (!href) return null
+                      return (
+                        <a
+                          className="poster-btn"
+                          href={href}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={item.sourceUrl ? '打开模型原页' : '在 Civitai 检索原页'}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {item.sourceUrl ? '原页 ↗' : '搜原页 ↗'}
+                        </a>
+                      )
+                    })()}
                     <button
                       type="button"
                       className="poster-btn danger"

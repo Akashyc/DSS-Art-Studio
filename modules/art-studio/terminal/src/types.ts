@@ -58,6 +58,7 @@ export interface DiscoveredModelFile {
   description?: string
   triggerWords?: string[]
   previewUrl?: string
+  sourceUrl?: string
   fullPath: string
   sizeBytes: number
   modifiedAt: string

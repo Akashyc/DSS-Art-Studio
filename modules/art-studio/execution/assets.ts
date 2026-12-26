@@ -43,6 +43,7 @@ export interface DiscoveredModelFile {
   description?: string
   triggerWords?: string[]
   previewUrl?: string
+  sourceUrl?: string
   fullPath: string
   sizeBytes: number
   modifiedAt: string
@@ -182,12 +183,28 @@ function extractSidecarInfo(filePath: string, engine: EngineId, relPath: string)
   triggerWords: string[]
   previewUrl?: string
   metaDesc?: string
+  sourceUrl?: string
 } {
   const dir = path.dirname(filePath)
   const ext = path.extname(filePath)
   const stem = path.basename(filePath, ext)
   const triggerSet = new Set<string>()
   let metaDesc: string | undefined
+  let sourceUrl: string | undefined
+
+  const sourceJsonPath = path.join(dir, `${stem}.source.json`)
+  if (fs.existsSync(sourceJsonPath)) {
+    try {
+      const s = JSON.parse(fs.readFileSync(sourceJsonPath, 'utf-8')) as { guideUrl?: string; sourceUrl?: string }
+      if (typeof s.guideUrl === 'string' && /^https?:\/\//i.test(s.guideUrl)) {
+        sourceUrl = s.guideUrl
+      } else if (typeof s.sourceUrl === 'string' && /^https?:\/\//i.test(s.sourceUrl)) {
+        sourceUrl = s.sourceUrl
+      }
+    } catch {
+      // ignore
+    }
+  }
 
   const txtPath = path.join(dir, `${stem}.txt`)
   if (fs.existsSync(txtPath)) {
@@ -218,6 +235,21 @@ function extractSidecarInfo(filePath: string, engine: EngineId, relPath: string)
       if (typeof raw?.notes === 'string' && raw.notes.trim()) {
         metaDesc = raw.notes.trim().slice(0, 140)
       }
+      if (!sourceUrl) {
+        const directUrl = (raw?.sourceUrl || raw?.guideUrl || raw?.civitai_url) as unknown
+        if (typeof directUrl === 'string' && /^https?:\/\//i.test(directUrl)) {
+          sourceUrl = directUrl
+        } else {
+          const modelId = civ?.modelId ?? raw?.modelId
+          const versionId = civ?.id ?? raw?.modelVersionId
+          if (typeof modelId === 'number' || (typeof modelId === 'string' && /^\d+$/.test(modelId))) {
+            sourceUrl =
+              typeof versionId === 'number' || (typeof versionId === 'string' && /^\d+$/.test(versionId))
+                ? `https://civitai.com/models/${modelId}?modelVersionId=${versionId}`
+                : `https://civitai.com/models/${modelId}`
+          }
+        }
+      }
     } catch {
       // ignore
     }
@@ -236,7 +268,8 @@ function extractSidecarInfo(filePath: string, engine: EngineId, relPath: string)
   return {
     triggerWords: Array.from(triggerSet).slice(0, 12),
     previewUrl,
-    metaDesc
+    metaDesc,
+    sourceUrl
   }
 }
 
@@ -254,7 +287,7 @@ function scanSubdir(dir: string, catalogNames: Set<string>, engine: EngineId, re
         }
         continue
       }
-      if (name.endsWith('.dss-part') || name.endsWith('.part') || name.endsWith('.metadata.json')) continue
+      if (name.endsWith('.dss-part') || name.endsWith('.part') || name.endsWith('.metadata.json') || name.endsWith('.source.json')) continue
       const ext = path.extname(name).toLowerCase()
       if (!MODEL_EXTS.has(ext)) continue
       try {
@@ -272,6 +305,7 @@ function scanSubdir(dir: string, catalogNames: Set<string>, engine: EngineId, re
             ? `[${folderCategory}] ${baseLabel}`
             : baseLabel
 
+        const catalogGuide = ASSET_CATALOG.flatMap((c) => c.files).find((f) => f.filename === name)?.guideUrl
         items.push({
           filename: relPath,
           displayName,
@@ -279,6 +313,7 @@ function scanSubdir(dir: string, catalogNames: Set<string>, engine: EngineId, re
           description: friendly?.description || sidecar.metaDesc,
           triggerWords: sidecar.triggerWords.length > 0 ? sidecar.triggerWords : undefined,
           previewUrl: sidecar.previewUrl,
+          sourceUrl: sidecar.sourceUrl || catalogGuide,
           fullPath: full,
           sizeBytes: stat.size,
           modifiedAt: stat.mtime.toISOString(),

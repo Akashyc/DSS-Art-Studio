@@ -568,6 +568,7 @@ const server = http.createServer(async (req, res) => {
         targetSubdir?: string
         triggerWords?: string[]
         previewUrl?: string
+        guideUrl?: string
       }>(req)
       const job = loraDownloader.startDownload(body)
       return sendJson(res, 200, job)
@@ -604,7 +605,7 @@ const server = http.createServer(async (req, res) => {
       // Also clean up matching sidecars (.txt, .metadata.json, .webp, .png, .jpg, .jpeg)
       const ext = path.extname(target)
       const baseNoExt = ext ? target.slice(0, -ext.length) : target
-      for (const scExt of ['.txt', '.metadata.json', '.webp', '.png', '.jpg', '.jpeg']) {
+      for (const scExt of ['.txt', '.metadata.json', '.source.json', '.webp', '.png', '.jpg', '.jpeg']) {
         const sc = baseNoExt + scExt
         if (fs.existsSync(sc)) {
           fs.rmSync(sc, { force: true })
@@ -629,7 +630,7 @@ const server = http.createServer(async (req, res) => {
         fs.rmSync(target, { force: true })
         const ext = path.extname(target)
         const baseNoExt = ext ? target.slice(0, -ext.length) : target
-        for (const scExt of ['.txt', '.metadata.json', '.webp', '.png', '.jpg', '.jpeg']) {
+        for (const scExt of ['.txt', '.metadata.json', '.source.json', '.webp', '.png', '.jpg', '.jpeg']) {
           const sc = baseNoExt + scExt
           if (fs.existsSync(sc)) fs.rmSync(sc, { force: true })
         }
@@ -661,7 +662,7 @@ const server = http.createServer(async (req, res) => {
         const ext = path.extname(srcFile)
         const srcBase = ext ? srcFile.slice(0, -ext.length) : srcFile
         const dstBase = ext ? dstFile.slice(0, -ext.length) : dstFile
-        for (const scExt of ['.txt', '.metadata.json', '.webp', '.png', '.jpg', '.jpeg']) {
+        for (const scExt of ['.txt', '.metadata.json', '.source.json', '.webp', '.png', '.jpg', '.jpeg']) {
           if (fs.existsSync(srcBase + scExt)) {
             fs.renameSync(srcBase + scExt, dstBase + scExt)
           }

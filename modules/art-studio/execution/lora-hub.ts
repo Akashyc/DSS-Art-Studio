@@ -475,6 +475,7 @@ class LoraDownloadManager extends EventEmitter {
     targetSubdir?: string
     triggerWords?: string[]
     previewUrl?: string
+    guideUrl?: string
   }): LoraDownloadJob {
     // Allow downloading safetensors from Hugging Face, hf-mirror, or Civitai
     const parsed = new URL(opts.url)
@@ -509,7 +510,7 @@ class LoraDownloadManager extends EventEmitter {
     this.controllers.set(opts.id, controller)
     this.emit('update', job)
 
-    void this.runDownload(job, opts.url, destDir, destFile, opts.triggerWords, opts.previewUrl, controller.signal)
+    void this.runDownload(job, opts.url, destDir, destFile, opts.triggerWords, opts.previewUrl, opts.guideUrl, controller.signal)
     return job
   }
 
@@ -525,6 +526,7 @@ class LoraDownloadManager extends EventEmitter {
     destFile: string,
     triggerWords: string[] | undefined,
     previewUrl: string | undefined,
+    guideUrl: string | undefined,
     signal: AbortSignal
   ) {
     const partPath = `${destFile}.dss-part`
@@ -594,6 +596,10 @@ class LoraDownloadManager extends EventEmitter {
         if (!fs.existsSync(txtFile)) {
           fs.writeFileSync(txtFile, triggerWords.join(', '), 'utf-8')
         }
+      }
+      if (guideUrl && /^https?:\/\//i.test(guideUrl)) {
+        const srcJson = destFile.replace(/\.safetensors$/i, '.source.json')
+        fs.writeFileSync(srcJson, JSON.stringify({ guideUrl, savedAt: new Date().toISOString() }, null, 2), 'utf-8')
       }
       // Best-effort download of preview cover image alongside the LoRA
       if (previewUrl && /^https?:\/\//i.test(previewUrl)) {

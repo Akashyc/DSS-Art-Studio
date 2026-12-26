@@ -82,6 +82,7 @@ export interface OnlineLoraItem {
   previewUrl?: string
   downloadsCount?: number
   likes?: number
+  earlyAccess?: boolean
   source: 'curated' | 'huggingface' | 'civitai'
 }
 

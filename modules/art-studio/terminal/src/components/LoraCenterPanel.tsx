@@ -461,6 +461,8 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                 {item.previewUrl ? (
                   <img
                     className="poster-img"
+                    loading="lazy"
+                    decoding="async"
                     src={item.previewUrl}
                     alt={titleText}
                     onClick={(e) => {
@@ -586,13 +588,26 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                     item.installedRelPath ||
                     matchedLocal?.filename ||
                     `${item.targetSubdir ? `${item.targetSubdir}/` : ''}${item.filename}`
+                  const cachedThumbSrc = item.previewUrl
+                    ? `/api/loras/preview?url=${encodeURIComponent(item.previewUrl)}`
+                    : undefined
+                  const isPaidErr = Boolean(job?.error && (job.error.includes('403') || job.error.includes('付费')))
                   return (
                     <div key={item.id} className="poster-card">
-                      {item.previewUrl ? (
+                      {cachedThumbSrc ? (
                         <img
                           className="poster-img"
-                          src={item.previewUrl}
+                          loading="lazy"
+                          decoding="async"
+                          src={cachedThumbSrc}
                           alt={item.name}
+                          onError={(e) => {
+                            const img = e.currentTarget
+                            if (!img.dataset.fallback && item.previewUrl) {
+                              img.dataset.fallback = '1'
+                              img.src = item.previewUrl
+                            }
+                          }}
                           onClick={() => onPreviewImage({ url: item.previewUrl!, title: item.name, prompt: triggerText || item.description })}
                         />
                       ) : (
@@ -604,6 +619,11 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
 
                       <div className="poster-top-left">
                         <span className="poster-chip">LoRA · {item.category}</span>
+                        {item.earlyAccess && (
+                          <span className="poster-chip" style={{ background: 'rgba(245, 158, 11, 0.85)', color: '#111827', border: 'none' }}>
+                            💎 付费抢先
+                          </span>
+                        )}
                         {isInstalled && <span className="poster-chip ok">已下载</span>}
                       </div>
 
@@ -625,12 +645,17 @@ export const LoraCenterPanel: React.FC<LoraCenterPanelProps> = ({
                           </div>
                         )}
                         {job?.error && (
-                          <div style={{ fontSize: 11, color: '#fda4af', display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                            <span>{job.error.slice(0, 48)}</span>
+                          <div style={{ fontSize: 11, color: isPaidErr ? '#fde68a' : '#fda4af', lineHeight: 1.4, display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                            <span>{isPaidErr ? '💎 需付费/抢先解锁：请先去原站付费后再回来下载' : job.error.slice(0, 56)}</span>
                             {job.error.includes('401') && (
                               <button type="button" className="poster-btn" onClick={() => setAuthHelpOpen(true)}>
                                 配置Key
                               </button>
+                            )}
+                            {isPaidErr && (
+                              <a className="poster-btn primary" href={item.guideUrl} target="_blank" rel="noreferrer">
+                                去原页付费 ↗
+                              </a>
                             )}
                           </div>
                         )}

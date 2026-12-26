@@ -23,6 +23,7 @@ import {
   testDownloadConnection
 } from '../execution/downloader.js'
 import {
+  fetchCachedPreviewImage,
   listCuratedOnlineLoras,
   loraDownloader,
   searchOnlineLorasMulti
@@ -390,6 +391,29 @@ const server = http.createServer(async (req, res) => {
         url: `/files/inputs/${name}`,
         sizeBytes: buf.length
       })
+    }
+
+    // Local disk-cached proxy for Civitai/HF preview thumbnails (450px optimized, instant repeat loads)
+    if (req.method === 'GET' && pathname === '/api/loras/preview') {
+      const target = url.searchParams.get('url') || ''
+      if (!target) {
+        res.writeHead(400)
+        res.end('Missing url')
+        return
+      }
+      try {
+        const { buffer, contentType } = await fetchCachedPreviewImage(target)
+        res.writeHead(200, {
+          'Content-Type': contentType,
+          'Content-Length': String(buffer.length),
+          'Cache-Control': 'public, max-age=604800'
+        })
+        res.end(buffer)
+      } catch {
+        res.writeHead(502)
+        res.end('Preview unavailable')
+      }
+      return
     }
 
     // Tasks & Queue

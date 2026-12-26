@@ -1,10 +1,11 @@
+import crypto from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
 import path from 'node:path'
 import tls from 'node:tls'
-import { MODEL_DIRS, type EngineId } from '../config.js'
+import { CACHE_ROOT, MODEL_DIRS, type EngineId } from '../config.js'
 import { CURATED_ONLINE_LORAS, type CuratedOnlineLora } from '../rules/catalog.js'
 import { assertInsideRoot } from '../rules/validator.js'
 import { getCivitaiApiKey } from './credentials.js'
@@ -28,6 +29,8 @@ export interface OnlineLoraItem {
   previewUrl?: string
   downloadsCount?: number
   likes?: number
+  earlyAccess?: boolean
+  earlyAccessEndsAt?: string
   source: 'curated' | 'huggingface' | 'civitai'
 }
 
@@ -259,6 +262,77 @@ const CIVITAI_BASE_MODELS: Record<EngineId, string[]> = {
   tela: ['MiniMax H3', 'MiniMax H3 Image']
 }
 
+function toCivitaiThumbUrl(rawUrl?: string): string | undefined {
+  if (!rawUrl) return undefined
+  try {
+    const u = new URL(rawUrl)
+    if (!u.hostname.toLowerCase().includes('civitai.com')) return rawUrl
+    // Rewrite /original=true/ or /width=1234/ to fast Cloudflare-optimized 450px WebP/JPEG (~30-50 KB vs 3-5 MB)
+    if (/\/(?:original=true|width=\d+[^/]*)\//i.test(u.pathname)) {
+      u.pathname = u.pathname.replace(/\/(?:original=true|width=\d+[^/]*)\//i, '/width=450,optimized=true/')
+      return u.toString()
+    }
+    const parts = u.pathname.split('/').filter(Boolean)
+    if (parts.length >= 3) {
+      parts.splice(2, 0, 'width=450,optimized=true')
+      u.pathname = '/' + parts.join('/')
+      return u.toString()
+    }
+    return rawUrl
+  } catch {
+    return rawUrl
+  }
+}
+
+const PREVIEW_CACHE_DIR = path.join(CACHE_ROOT, 'civitai-thumbs')
+const PREVIEW_ALLOWED_HOSTS = new Set(['image.civitai.com', 'images.civitai.com', 'huggingface.co', 'cdn-lfs.huggingface.co'])
+
+export async function fetchCachedPreviewImage(rawUrl: string): Promise<{ buffer: Buffer; contentType: string }> {
+  const parsed = new URL(rawUrl)
+  if (!['http:', 'https:'].includes(parsed.protocol) || !PREVIEW_ALLOWED_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error('不允许代理该域名的图片')
+  }
+  const optimizedUrl = toCivitaiThumbUrl(rawUrl) || rawUrl
+  const hash = crypto.createHash('sha1').update(optimizedUrl).digest('hex')
+  fs.mkdirSync(PREVIEW_CACHE_DIR, { recursive: true })
+  const dataPath = path.join(PREVIEW_CACHE_DIR, `${hash}.bin`)
+  const metaPath = path.join(PREVIEW_CACHE_DIR, `${hash}.type`)
+
+  if (fs.existsSync(dataPath) && fs.existsSync(metaPath)) {
+    return {
+      buffer: fs.readFileSync(dataPath),
+      contentType: fs.readFileSync(metaPath, 'utf-8').trim() || 'image/jpeg'
+    }
+  }
+
+  const { proxy } = loadProxySettings()
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 12_000)
+  try {
+    const res = await openGetStream(optimizedUrl, { Accept: 'image/avif,image/webp,image/jpeg,image/*,*/*' }, proxy, ctrl.signal)
+    const contentType = String(res.headers['content-type'] || 'image/jpeg').split(';')[0].trim()
+    const chunks: Buffer[] = []
+    let total = 0
+    for await (const chunk of res) {
+      const b = chunk as Buffer
+      total += b.length
+      if (total > 8 * 1024 * 1024) {
+        res.destroy()
+        throw new Error('预览图过大')
+      }
+      chunks.push(b)
+    }
+    const buffer = Buffer.concat(chunks)
+    if (buffer.length > 0) {
+      fs.writeFileSync(dataPath, buffer)
+      fs.writeFileSync(metaPath, contentType, 'utf-8')
+    }
+    return { buffer, contentType }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export async function searchCivitaiLoras(
   engine: EngineId,
   keyword?: string,
@@ -293,8 +367,10 @@ export async function searchCivitaiLoras(
         id: number
         name?: string
         baseModel?: string
+        availability?: string
+        earlyAccessEndsAt?: string | null
         trainedWords?: string[]
-        images?: Array<{ url?: string; nsfwLevel?: number }>
+        images?: Array<{ url?: string; nsfwLevel?: number; type?: string }>
         files?: Array<{ name?: string; downloadUrl?: string; primary?: boolean }>
       }>
     }>
@@ -315,7 +391,16 @@ export async function searchCivitaiLoras(
 
     const safeName = path.basename(file.name)
     const installedRel = findInstalledLora(engine, safeName, '线上下载')
-    const coverImg = ver.images?.find((img) => img.url && (!img.nsfwLevel || img.nsfwLevel <= 2)) || ver.images?.[0]
+    const imageCandidates = (ver.images || []).filter(
+      (img) => img.url && img.type !== 'video' && !/\.(mp4|webm)(\?|$)/i.test(img.url)
+    )
+    const coverImg =
+      imageCandidates.find((img) => !img.nsfwLevel || img.nsfwLevel <= 2) ||
+      imageCandidates[0] ||
+      ver.images?.[0]
+    const isEarlyAccess =
+      ver.availability === 'EarlyAccess' ||
+      Boolean(ver.earlyAccessEndsAt && new Date(ver.earlyAccessEndsAt).getTime() > Date.now())
     results.push({
       id: `civitai:${m.id}:${ver.id}`,
       engine,
@@ -331,9 +416,11 @@ export async function searchCivitaiLoras(
       recommendedStrength: 0.8,
       installed: Boolean(installedRel),
       installedRelPath: installedRel,
-      previewUrl: coverImg?.url,
-      likes: m.stats?.thumbsUpCount ?? 0,
+      previewUrl: toCivitaiThumbUrl(coverImg?.url),
       downloadsCount: m.stats?.downloadCount ?? 0,
+      likes: m.stats?.thumbsUpCount ?? 0,
+      earlyAccess: isEarlyAccess,
+      earlyAccessEndsAt: ver.earlyAccessEndsAt || undefined,
       source: 'civitai'
     })
   }
@@ -536,7 +623,14 @@ class LoraDownloadManager extends EventEmitter {
         job.status = 'cancelled'
       } else {
         job.status = 'failed'
-        job.error = err instanceof Error ? err.message : String(err)
+        const rawMsg = err instanceof Error ? err.message : String(err)
+        if (/HTTP\s*403/i.test(rawMsg)) {
+          job.error = '该 LoRA 需要付费/抢先体验解锁 (HTTP 403)，请先点「去原页付费 ↗」解锁后再回来下载'
+        } else if (/HTTP\s*401/i.test(rawMsg)) {
+          job.error = '需要登录鉴权 (HTTP 401)，请配置 Civitai API Key'
+        } else {
+          job.error = rawMsg
+        }
       }
       job.speedBytesPerSec = 0
       this.emit('update', { ...job })

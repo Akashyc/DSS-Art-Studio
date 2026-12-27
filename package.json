@@ -7,11 +7,11 @@
   "scripts": {
     "dev": "tsx watch modules/art-studio/server/index.ts",
     "dev:ui": "vite --config modules/art-studio/terminal/vite.config.ts",
-    "build:ui": "vite build --config modules/art-studio/terminal/vite.config.ts",
-    "build:server": "tsc --noEmit",
-    "build": "pnpm run build:ui && pnpm run build:server",
+    "build:ui": "node scripts/build.mjs ui",
+    "build:server": "node scripts/build.mjs server",
+    "build": "node scripts/build.mjs",
     "pack": "node scripts/pack-release.mjs",
-    "test": "tsx --test tests/art-studio.test.ts",
+    "test": "tsx --test tests/*.test.ts",
     "start": "tsx modules/art-studio/server/index.ts",
     "type-check": "tsc --noEmit"
   },

@@ -1,6 +1,7 @@
 import path from 'node:path'
 
-export const PROJECT_ROOT = path.resolve(import.meta.dirname, '..', '..')
+export const PROJECT_ROOT = (process.env.NODE_TEST_CONTEXT && process.env.DSS_ART_TEST_ROOT) ||
+  path.resolve(import.meta.dirname, '..', '..')
 export const MODULE_ROOT = path.resolve(import.meta.dirname)
 export const RUNTIME_ROOT = path.join(PROJECT_ROOT, '.runtime')
 export const ENGINES_ROOT = path.join(RUNTIME_ROOT, 'engines')

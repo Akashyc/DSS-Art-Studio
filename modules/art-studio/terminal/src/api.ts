@@ -92,6 +92,8 @@ export const api = {
       body: JSON.stringify({ dataUrl, kind })
     }),
   listTasks: () => requestJson<StudioTask[]>('/api/tasks'),
+  getTask: (id: string) => requestJson<StudioTask>('/api/tasks/' + encodeURIComponent(id)),
+  retryTask: (id: string) => requestJson<StudioTask>('/api/tasks/' + encodeURIComponent(id) + '/retry', { method: 'POST' }),
   submitTask: (payload: Record<string, unknown>) =>
     requestJson<StudioTask>('/api/tasks', { method: 'POST', body: JSON.stringify(payload) }),
   cancelTask: (id: string) => requestJson('/api/tasks/' + encodeURIComponent(id) + '/cancel', { method: 'POST' }),

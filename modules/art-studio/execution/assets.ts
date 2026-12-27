@@ -58,27 +58,27 @@ export interface EngineLocalModels {
   mmproj: DiscoveredModelFile[]
   config: DiscoveredModelFile[]
   vae_approx: DiscoveredModelFile[]
+  upscale_models: DiscoveredModelFile[]
 }
 
-const sha256Cache = new Map<string, string>()
+const sha256Cache = new Map<string, Promise<string>>()
 
-export function computeFileSha256Cached(filePath: string): string {
+async function hashFile(filePath: string) {
+  const hash = crypto.createHash('sha256')
+  for await (const chunk of fs.createReadStream(filePath, { highWaterMark: 2 ** 20 })) hash.update(chunk)
+  return hash.digest('hex')
+}
+
+export function computeFileSha256Cached(filePath: string): Promise<string> {
   const stat = fs.statSync(filePath)
   const key = `${filePath}|${stat.size}|${stat.mtimeMs}`
   const hit = sha256Cache.get(key)
   if (hit) return hit
-  const hash = crypto.createHash('sha256')
-  const fd = fs.openSync(filePath, 'r')
-  const buf = Buffer.allocUnsafe(4 * 1024 * 1024)
-  try {
-    let bytesRead = 0
-    while ((bytesRead = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
-      hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead))
-    }
-  } finally {
-    fs.closeSync(fd)
-  }
-  const digest = hash.digest('hex')
+  // A scan and a job may request the same multi-GB model at startup.
+  const digest = hashFile(filePath).catch((error) => {
+    sha256Cache.delete(key)
+    throw error
+  })
   sha256Cache.set(key, digest)
   return digest
 }
@@ -104,7 +104,7 @@ function findExtractedMarker(dir: string, markerName: string): string | null {
   return null
 }
 
-export function inspectCatalogFile(file: CatalogFile): FileStatus {
+export async function inspectCatalogFile(file: CatalogFile): Promise<FileStatus> {
   const checkPath =
     file.extractZip && file.verifyRelativePath
       ? findExtractedMarker(file.targetDir, file.verifyRelativePath) ?? path.join(file.targetDir, file.verifyRelativePath)
@@ -122,7 +122,7 @@ export function inspectCatalogFile(file: CatalogFile): FileStatus {
       if (!file.extractZip && file.expectedSize && stat.size !== file.expectedSize) {
         error = `文件大小不匹配（当前 ${stat.size} B，期望 ${file.expectedSize} B），请移走不匹配文件后重新扫描。`
       } else if (!file.extractZip && file.sha256) {
-        const digest = computeFileSha256Cached(checkPath)
+        const digest = await computeFileSha256Cached(checkPath)
         if (digest.toLowerCase() !== file.sha256.toLowerCase()) {
           error = 'SHA-256 校验失败，请移走不匹配文件后重新扫描。'
         } else {
@@ -167,14 +167,14 @@ export function inspectCatalogFile(file: CatalogFile): FileStatus {
   }
 }
 
-export function scanCatalog(): AssetStatus[] {
-  return ASSET_CATALOG.map((entry) => {
-    const files = entry.files.map(inspectCatalogFile)
+export async function scanCatalog(): Promise<AssetStatus[]> {
+  return Promise.all(ASSET_CATALOG.map(async (entry) => {
+    const files = await Promise.all(entry.files.map(inspectCatalogFile))
     const installed = files.every((f) => f.installed)
     const partial = !installed && files.some((f) => f.installed || f.hasPartial)
     const totalBytes = files.reduce((sum, f) => sum + f.actualSize, 0)
     return { entry, installed, partial, totalBytes, files }
-  })
+  }))
 }
 
 const MODEL_EXTS = new Set(['.safetensors', '.gguf', '.ckpt', '.pt', '.pth', '.bin', '.json'])
@@ -346,12 +346,13 @@ export function scanLocalModels(engine: EngineId): EngineLocalModels {
     loras: scanSubdir(path.join(root, 'loras'), catalogNames, engine, true),
     mmproj: scanSubdir(path.join(root, 'mmproj'), catalogNames, engine, false),
     config: scanSubdir(path.join(root, 'config'), catalogNames, engine, false),
-    vae_approx: scanSubdir(path.join(root, 'vae_approx'), catalogNames, engine, false)
+    vae_approx: scanSubdir(path.join(root, 'vae_approx'), catalogNames, engine, false),
+    upscale_models: scanSubdir(path.join(root, 'upscale_models'), catalogNames, engine)
   }
 }
 
-export function getFullAssetInventory() {
-  const catalog = scanCatalog()
+export async function getFullAssetInventory() {
+  const catalog = await scanCatalog()
   const installedIds = new Set(catalog.filter((c) => c.installed).map((c) => c.entry.id))
   const presets = RECOMMENDED_PRESETS.map((preset) => ({
     ...preset,

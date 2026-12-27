@@ -4,6 +4,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { ENGINE_DIRS, MODEL_DIRS } from '../../config.js'
 import { assertDataFile, assertEngineBinary, assertModelFile, findEngineBinary } from '../../rules/validator.js'
+import { mediaSource, runMediaTool } from './media.js'
 import type { EngineAdapter, EngineDoctorResult, EngineRunContext, EngineRunResult } from './types.js'
 
 const execFileAsync = promisify(execFile)
@@ -67,11 +68,29 @@ export const mossAdapter: EngineAdapter = {
     }
 
     const outputFile = path.join(outputDir, 'output.png')
-    const width = request.width ?? profile.moss.defaultWidth
-    const height = request.height ?? profile.moss.defaultHeight
+    const renderFile = request.localRefine ? path.join(tempDir, 'patch.png') : outputFile
+    let width = request.width ?? profile.moss.defaultWidth
+    let height = request.height ?? profile.moss.defaultHeight
+    let canvas = request.mode === 'moss-img2img' || request.mode === 'moss-inpaint'
+      ? mediaSource(request.canvasPath!, request.sourceVersionId) : ''
+    let mask = request.mode === 'moss-inpaint' ? assertDataFile(request.maskPath!, '重绘蒙版') : ''
+    const original = [canvas, mask]
+    let imageSize: EngineRunResult['imageSize']
+    if (request.localRefine) {
+      const crop = path.join(tempDir, 'crop.png')
+      const cropMask = path.join(tempDir, 'mask.png')
+      const region = JSON.parse(await runMediaTool(ctx, ['crop', canvas, mask, crop, cropMask]))
+      imageSize = { width: region.width, height: region.height }
+      const ratio = Math.min(width / region.cropWidth, height / region.cropHeight)
+      width = Math.max(64, 16 * Math.round(region.cropWidth * ratio / 16))
+      height = Math.max(64, 16 * Math.round(region.cropHeight * ratio / 16))
+      canvas = crop
+      mask = cropMask
+      onLog(`[MOSS] 局部精修 ${region.cropWidth}×${region.cropHeight} → ${width}×${height}，保留蒙版外原图。`)
+    }
     const steps = request.steps ?? 20
     const cfg = request.cfg ?? 4.0
-    const seed = request.seed && request.seed > 0 ? request.seed : -1
+    const seed = request.seed!
     const memMode = profile.vramGb <= 8 ? 'min_memory' : profile.vramGb <= 16 ? 'balanced' : 'max_speed'
 
     // MossInfer 2.4.0 uses `generate` for rendering and `check` for dry-run preflight
@@ -95,16 +114,15 @@ export const mossAdapter: EngineAdapter = {
     ]
 
     if (!request.dryRun) {
-      args.push('-o', outputFile)
+      args.push('-o', renderFile)
     }
     if (request.negativePrompt?.trim()) {
       args.push('--negative', request.negativePrompt.trim())
     }
     if (request.mode === 'moss-img2img' || request.mode === 'moss-inpaint') {
-      const canvas = assertDataFile(request.canvasPath!, '原图底图')
       args.push('--init-image', canvas, '--strength', String(request.denoise ?? 0.75))
+      if (request.localRefine) args.push('--resize', 'stretch')
       if (request.mode === 'moss-inpaint') {
-        const mask = assertDataFile(request.maskPath!, '重绘蒙版')
         args.push('--mask', mask)
       }
     }
@@ -171,9 +189,15 @@ export const mossAdapter: EngineAdapter = {
         stdoutSummary: [stdoutAll, stderrAll].filter(Boolean).join('\n').trim()
       }
     }
+    if (request.localRefine) {
+      await runMediaTool(ctx, ['blend', ...original, renderFile, outputFile])
+    }
     if (!fs.existsSync(outputFile)) {
       throw new Error(`MOSS 未生成输出文件：${outputFile}`)
     }
-    return { outputPath: outputFile, mediaType: 'image', commandPreview }
+    return { outputPath: outputFile, mediaType: 'image', commandPreview, imageSize,
+      applied: { diffusionFile, textEncoderFile, vaeFile, width: request.width ?? profile.moss.defaultWidth,
+        height: request.height ?? profile.moss.defaultHeight, denoise: canvas ? request.denoise ?? 0.75 : undefined,
+        steps, cfg, seed, loras: request.loras || [] } }
   }
 }

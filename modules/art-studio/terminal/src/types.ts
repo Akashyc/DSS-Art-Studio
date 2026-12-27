@@ -1,15 +1,7 @@
 export type EngineId = 'krea2' | 'moss' | 'tela'
 
-export type TaskMode =
-  | 'krea2-txt2img'
-  | 'krea2-ref'
-  | 'moss-txt2img'
-  | 'moss-img2img'
-  | 'moss-inpaint'
-  | 'moss-ref-edit'
-  | 'tela-image'
-  | 'tela-video'
-  | 'tela-upscale'
+import type { TaskMode } from '../../rules/validator'
+export type { TaskMode, ControlType } from '../../rules/validator'
 
 export interface FileStatus {
   id: string
@@ -129,6 +121,7 @@ export interface EngineLocalModels {
   mmproj: DiscoveredModelFile[]
   config: DiscoveredModelFile[]
   vae_approx: DiscoveredModelFile[]
+  upscale_models: DiscoveredModelFile[]
 }
 
 export interface PresetStatus {
@@ -209,11 +202,16 @@ export interface SystemResources {
   vramFreeMiB: number
   gpuUtilPercent: number
   diskFreeGiB: number | null
+  commitFreeGiB: number | null
   sampledAt: string
 }
 
 export interface ArtworkVersion {
   id: string
+  replay?: 'resolved' | 'settings-only'
+  output?: { width: number; height: number; fps?: number; frames?: number; duration?: number; audio?: boolean; subtitles?: boolean }
+  models?: string[]
+  references?: { role: string; path: string }[]
   createdAt: string
   engine: EngineId
   mode: TaskMode
@@ -252,10 +250,12 @@ export interface AlbumsListResponse {
 
 export interface StudioTask {
   id: string
+  step: 'generate' | 'refine' | 'verify' | 'save'
+  interrupted?: boolean
   createdAt: string
   startedAt?: string
   finishedAt?: string
-  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'unavailable'
   progress?: number
   stage?: string
   request: Record<string, unknown> & { engine: EngineId; mode: TaskMode; prompt: string; dryRun?: boolean }

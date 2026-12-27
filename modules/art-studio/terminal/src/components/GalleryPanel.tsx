@@ -4,6 +4,8 @@ import type { ArtworkVersion, EngineId, GalleryAlbum } from '../types'
 import { exportComparisonCollage } from '../utils/collage'
 import type { LightboxImage } from './ImageLightbox'
 import type { ChainedInput } from './StudioPanel'
+import { VideoCompare } from './VideoCompare'
+import { mediaTitle } from '../../../rules/media-modes'
 
 interface GalleryPanelProps {
   items: ArtworkVersion[]
@@ -22,8 +24,8 @@ const DENSITY_STORAGE_KEY = 'dss-art-studio-gallery-density'
 const ALBUM_TOKENS_SESSION_KEY = 'dss-art-studio-album-tokens'
 
 function estimateAspectWeight(item: ArtworkVersion): number {
-  const w = Number(item.params?.width || 0)
-  const h = Number(item.params?.height || 0)
+  const w = Number(item.output?.width || item.params?.width || 0)
+  const h = Number(item.output?.height || item.params?.height || 0)
   if (w > 0 && h > 0) return Math.min(2.2, Math.max(0.45, h / w))
   return item.mediaType === 'video' ? 0.65 : 1.0
 }
@@ -43,7 +45,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
 
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [exportingCollage, setExportingCollage] = useState(false)
-  const [compareOpen, setCompareOpen] = useState(false)
+  const [comparison, setComparison] = useState<{ ids: string[]; view: ActiveView } | null>(null)
   const [splitPos, setSplitPos] = useState(50)
 
   const [engineFilter, setEngineFilter] = useState<'all' | EngineId>('all')
@@ -166,7 +168,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setCompareOpen(false)
+        setComparison(null)
         setDirModalOpen(false)
         setAlbumModalMode(null)
         setAlbumPickerTargets(null)
@@ -347,6 +349,28 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
     () => items.filter((i) => selectedIds.includes(i.id) && i.mediaType === 'image'),
     [items, selectedIds]
   )
+  const selectedVideos = selectedIds.length === 2
+    ? selectedIds.map((id) => filteredItems.find((item) => item.id === id && item.mediaType === 'video'))
+      .filter((item): item is ArtworkVersion => !!item)
+    : []
+  const videoPair = selectedVideos.length === 2
+  const pair = videoPair ? selectedVideos : selectedImages
+  const openCompare = async () => {
+    if (videoPair) {
+      try {
+        const access = await api.listAlbums(albumTokens)
+        const album = access.albums.find((item) => activeView === `album:${item.id}`)
+        const visible = selectedIds.every((id) =>
+          (!activeView.startsWith('album:') || (album?.unlocked && album.artworkIds.includes(id))) &&
+          (!access.protectedArtworkIds.includes(id) || album?.locked || (album?.hidden && showHiddenAlbums)))
+        if (!visible) return onToast('视频已不可见，请重新选择或解锁相册。')
+      } catch {
+        return onToast('未能核实相册权限，请稍后重试。')
+      }
+    }
+    setSplitPos(50)
+    setComparison({ ids: selectedIds, view: activeView })
+  }
 
   const openCreateAlbumModal = () => {
     setEditingAlbum(null)
@@ -848,14 +872,11 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                 移出「{activeAlbum.name}」
               </button>
             )}
-            {selectedImages.length === 2 && (
+            {pair.length === 2 && (
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => {
-                  setSplitPos(50)
-                  setCompareOpen(true)
-                }}
+                onClick={openCompare}
               >
                 ↔ A/B 对比
               </button>
@@ -1026,7 +1047,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                         <div className="masonry-overlay-bottom">
                           {item.prompt && <div className="tile-caption">{item.prompt}</div>}
                           <div className="tile-meta-row">
-                            <span className="tile-chip">{item.engine.toUpperCase()}</span>
+                            <span className="tile-chip">{mediaTitle(item.mode, item.params.controlType) || item.engine.toUpperCase()}</span>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                               <span>{(item.sizeBytes / 1024 / 1024).toFixed(1)} MB</span>
                               <button
@@ -1037,7 +1058,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                                   onReplay(item)
                                 }}
                               >
-                                复现配方
+                                {item.replay === 'resolved' ? '复现配方' : '仅复用配置'}
                               </button>
                             </div>
                           </div>
@@ -1056,7 +1077,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                             onReplay(item)
                           }}
                         >
-                          <span>🧪 复现完整配方</span>
+                          <span>🧪 {item.replay === 'resolved' ? '复现配方' : '仅复用配置'}</span>
                         </button>
                         <button
                           type="button"
@@ -1131,24 +1152,36 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                             >
                               <span>🎬 转为 H3 视频</span>
                             </button>
+                            <button
+                              type="button"
+                              className="tile-popover-item"
+                              onClick={() => {
+                                setOpenMenuId(null)
+                                onChain({
+                                  engine: 'krea2',
+                                  mode: 'krea2-upscale',
+                                  filePath: item.fullPath,
+                                  previewUrl: mediaUrl,
+                                  sourceVersionId: item.id
+                                })
+                              }}
+                            >
+                              <span>✨ 动漫 4× 超分</span>
+                            </button>
                           </>
                         )}
-                        <button
-                          type="button"
-                          className="tile-popover-item"
-                          onClick={() => {
-                            setOpenMenuId(null)
-                            onChain({
-                              engine: 'tela',
-                              mode: 'tela-upscale',
-                              filePath: item.fullPath,
-                              previewUrl: mediaUrl,
-                              sourceVersionId: item.id
-                            })
-                          }}
-                        >
-                          <span>✨ 2x 高清超分</span>
-                        </button>
+                        {(['krea2-control', 'tela-video-edit', 'tela-video', 'tela-dub', 'tela-interpolate', 'tela-seedvr2', 'tela-upscale'] as const)
+                          .filter((mode) => mode === 'krea2-control' ? item.mediaType === 'image' :
+                            mode === 'tela-upscale' || mode === 'tela-seedvr2' || item.mediaType === 'video')
+                          .map((mode) => (
+                            <button type="button" className="tile-popover-item" key={mode} onClick={() => {
+                              setOpenMenuId(null)
+                              onChain({ engine: mode === 'krea2-control' ? 'krea2' : 'tela', mode, filePath: item.fullPath,
+                                previewUrl: mediaUrl, sourceVersionId: item.id, extend: mode === 'tela-video' || undefined })
+                            }}>
+                              <span>{mode === 'tela-video' ? '原片续写' : mediaTitle(mode)}</span>
+                            </button>
+                          ))}
                         <div className="tile-popover-sep" />
                         <button
                           type="button"
@@ -1409,21 +1442,23 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
         </div>
       )}
 
-      {/* A/B 左右滑动对比弹窗 */}
-      {compareOpen && selectedImages.length === 2 && (
-        <div className="modal-backdrop" onClick={() => setCompareOpen(false)}>
-          <div className="picker-modal-card" style={{ maxWidth: 960 }} onClick={(e) => e.stopPropagation()}>
+      {/* A/B 对比弹窗 */}
+      {comparison?.ids === selectedIds && comparison.view === activeView && pair.length === 2 && (
+        <div className="modal-backdrop" onClick={() => setComparison(null)}>
+          <div className="picker-modal-card" role="dialog" aria-modal="true" aria-label="A/B 对比"
+            style={{ maxWidth: 960 }} onClick={(e) => e.stopPropagation()}>
             <div className="card-header" style={{ marginBottom: 12 }}>
               <div>
-                <h3 className="card-title">A / B 细节滑动对比</h3>
+                <h3 className="card-title">{videoPair ? 'A / B 视频片段对比' : 'A / B 细节滑动对比'}</h3>
                 <p className="card-sub">
-                  左图 A：{selectedImages[0].engine.toUpperCase()} · {selectedImages[0].id} ｜ 右图 B：{selectedImages[1].engine.toUpperCase()} · {selectedImages[1].id}
+                  A · {pair[0].engine.toUpperCase()} · {pair[0].id} ｜ B · {pair[1].engine.toUpperCase()} · {pair[1].id}
                 </p>
               </div>
-              <button type="button" className="btn btn-sm" onClick={() => setCompareOpen(false)}>
+              <button type="button" className="btn btn-sm" onClick={() => setComparison(null)}>
                 关闭 (ESC)
               </button>
             </div>
+            {videoPair ? <VideoCompare a={pair[0]} b={pair[1]} /> : <>
             <div
               style={{
                 position: 'relative',
@@ -1488,6 +1523,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                 {splitPos}%
               </span>
             </div>
+            </>}
           </div>
         </div>
       )}

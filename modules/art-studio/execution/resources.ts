@@ -1,7 +1,11 @@
 import { execFile } from 'node:child_process'
+import fs from 'node:fs'
 import os from 'node:os'
 import { promisify } from 'node:util'
-import { DATA_ROOT } from '../config.js'
+import { DATA_ROOT, DERIVED_ROOT } from '../config.js'
+import type { HardwareProfile } from '../rules/hardware.js'
+import { h3FrameCount } from '../rules/media-modes.js'
+import type { GenerationRequest } from '../rules/validator.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -17,7 +21,33 @@ export interface SystemResources {
   vramFreeMiB: number
   gpuUtilPercent: number
   diskFreeGiB: number | null
+  commitFreeGiB: number | null
   sampledAt: string
+}
+
+export function checkResources(res: SystemResources, profile: HardwareProfile, request: GenerationRequest, warm: boolean) {
+  const cpu = request.mode === 'krea2-control' || request.mode === 'tela-interpolate' || request.mode === 'tela-dub'
+  const video = request.mode === 'tela-video' || request.mode === 'tela-video-edit'
+  const pixels = (request.width ?? profile.tela.defaultVideoWidth) * (request.height ?? profile.tela.defaultVideoHeight)
+  // 分镜依次生成，按最长一段估算画面内存，按整片预留暂存空间。
+  const frames = request.shots?.map(shot => h3FrameCount(shot.frames)) ?? [h3FrameCount(request.frames ?? profile.tela.defaultVideoFrames)]
+  const perFrame = video ? 8 * pixels / 1024 ** 3 : 0
+  const commit = (cpu || warm ? 0.25 : profile.minFreeVramMiB / 1024) + perFrame * Math.max(...frames)
+  const disk = profile.minFreeDiskGiB + perFrame * frames.reduce((sum, n) => sum + n, 0)
+  const issues: string[] = []
+  const unknown: string[] = []
+  if (res.diskFreeGiB === null) unknown.push('暂存磁盘')
+  else if (res.diskFreeGiB < disk) issues.push(`暂存磁盘剩余 ${res.diskFreeGiB} GiB，建议至少 ${disk.toFixed(1)} GiB`)
+  if (res.commitFreeGiB === null) unknown.push('系统可提交内存')
+  else if (res.commitFreeGiB < commit) issues.push(`系统可提交内存剩余 ${res.commitFreeGiB} GiB，建议至少 ${commit.toFixed(1)} GiB`)
+  if (!cpu && !warm) {
+    if (!res.gpuAvailable) unknown.push('显存')
+    else if (res.vramFreeMiB < profile.minFreeVramMiB) {
+      issues.push(`空闲显存 ${res.vramFreeMiB} MiB，建议至少 ${profile.minFreeVramMiB} MiB`)
+    }
+  }
+  if (issues.length) throw new Error(issues.join('，') + '。请等待资源释放后重试' + (video ? '，或缩短片段重新提交。' : '。'))
+  return unknown.length ? '未能读取' + unknown.join('、') + '，请核实剩余资源。' : ''
 }
 
 export async function sampleSystemResources(): Promise<SystemResources> {
@@ -54,18 +84,21 @@ export async function sampleSystemResources(): Promise<SystemResources> {
 
   let diskFreeGiB: number | null = null
   try {
-    const driveLetter = DATA_ROOT.slice(0, 1)
+    const disk = fs.statfsSync(fs.existsSync(DERIVED_ROOT) ? DERIVED_ROOT : DATA_ROOT)
+    diskFreeGiB = Math.floor(disk.bavail * disk.bsize / 1024 ** 3 * 100) / 100
+  } catch {
+    // A missing or inaccessible volume is reported as unknown.
+  }
+  let commitFreeGiB: number | null = null
+  if (process.platform === 'win32') try {
     const { stdout } = await execFileAsync(
       'powershell.exe',
-      ['-NoProfile', '-Command', `(Get-PSDrive -Name '${driveLetter}').Free`],
+      ['-NoProfile', '-Command', '$m=Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -ErrorAction Stop; if ($m.CommitLimit) { [double]$m.CommitLimit - [double]$m.CommittedBytes }'],
       { timeout: 3000, windowsHide: true }
     )
-    const freeBytes = Number(stdout.trim())
-    if (Number.isFinite(freeBytes) && freeBytes > 0) {
-      diskFreeGiB = Number((freeBytes / 1024 ** 3).toFixed(1))
-    }
+    if (/^\d+$/.test(stdout.trim())) commitFreeGiB = Math.floor(Number(stdout) / 1024 ** 3 * 100) / 100
   } catch {
-    // ignore
+    // Physical RAM alone does not tell us the available commit.
   }
 
   return {
@@ -80,6 +113,7 @@ export async function sampleSystemResources(): Promise<SystemResources> {
     vramFreeMiB,
     gpuUtilPercent,
     diskFreeGiB,
+    commitFreeGiB,
     sampledAt: new Date().toISOString()
   }
 }

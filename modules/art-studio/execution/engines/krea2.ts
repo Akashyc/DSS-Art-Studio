@@ -2,9 +2,12 @@ import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { ENGINE_DIRS, MODEL_DIRS } from '../../config.js'
+import { ENGINE_DIRS, MODEL_DIRS, PROJECT_ROOT } from '../../config.js'
+import { ANIME_6B, CONTROL_LORAS } from '../../rules/catalog.js'
 import { assertDataFile, assertEngineBinary, assertModelFile, findEngineBinary } from '../../rules/validator.js'
+import { inspectCatalogFile } from '../assets.js'
 import { loadResidentSettings, residentManager } from '../resident.js'
+import { mediaSource, mediaWeights, pngSize, processMedia } from './media.js'
 import type { EngineAdapter, EngineDoctorResult, EngineRunContext, EngineRunResult } from './types.js'
 
 const execFileAsync = promisify(execFile)
@@ -53,9 +56,23 @@ export const krea2Adapter: EngineAdapter = {
   },
 
   async run(ctx: EngineRunContext): Promise<EngineRunResult> {
+    if (ctx.request.mode === 'krea2-control') return processMedia(ctx)
     const exe = assertEngineBinary('krea2', 'sd-cli.exe')
     const { request, profile, outputDir, signal, onLog } = ctx
     fs.mkdirSync(outputDir, { recursive: true })
+
+    if (request.mode === 'krea2-upscale') {
+      const model = assertModelFile('krea2', 'upscale_models', ANIME_6B.filename)
+      const status = await inspectCatalogFile(ANIME_6B)
+      if (!status.installed) throw new Error(status.error || '请在引擎与模型中安装 RealESRGAN Anime 6B。')
+      const input = mediaSource(request.upscaleInputPath!, request.sourceVersionId)
+      const output = path.join(outputDir, 'output_4x.png')
+      const result = await runSdCli(ctx, exe, [
+        '-M', 'upscale', '--upscale-model', model, '--upscale-tile-size', '128', '-i', input, '-o', output
+      ], output)
+      if (result.dryRunOnly) return result
+      return { ...result, imageSize: pngSize(result.outputPath), models: [ANIME_6B.filename] }
+    }
 
     const diffusionFile = request.diffusionFile || 'krea2_turbo_int8_convrot.safetensors'
     let textEncoderFile = request.textEncoderFile || 'qwen3vl_4b_fp8_scaled.safetensors'
@@ -99,11 +116,43 @@ export const krea2Adapter: EngineAdapter = {
     const height = request.height ?? profile.krea2.defaultHeight
     const steps = request.steps ?? 8
     const cfg = request.cfg ?? 1.0
-    const seed = request.seed && request.seed > 0 ? request.seed : Math.floor(Math.random() * 2147483647)
+    const seed = request.seed!
 
+    const loras = request.loras || []
+    const applied = { diffusionFile, textEncoderFile, vaeFile, mmprojFile: request.mmprojFile || (resolvedMmprojPath ? path.basename(resolvedMmprojPath) : undefined),
+      width, height, steps, cfg, seed, loras }
+    if (request.controlType) {
+      const first = CONTROL_LORAS[request.controlType]
+      await mediaWeights('guide-' + request.controlType)
+      const paths = loras.map((l) => assertModelFile('krea2', 'loras', l.file))
+      const references = request.refPaths!.map((p) => assertDataFile(p, '参考图片'))
+      const guide = await processMedia(ctx)
+      if (!request.dryRun) references[0] = guide.outputPath
+      const guideSteps = Math.floor(steps * 0.7)
+      const settings = {
+        model_path: diffusionPath, text_path: llmPath, vae_path: vaePath, vision_path: resolvedMmprojPath || '',
+        references, loras: paths, strengths: '[' + loras.map((l) => l.strength.toFixed(6)).join(',') + ']', has_styles: loras.length > 1,
+        target: outputFile, width, height, seed, steps, guide_steps: guideSteps, scale: cfg.toFixed(6), plain: cfg === 1
+      }
+      const args = ['-M', 'dgl', '--script', path.join(PROJECT_ROOT, 'scripts/media-tools/krea-control.dgl')]
+      for (const [key, value] of Object.entries(settings)) {
+        args.push('--dgl-arg', key + '=' + (Array.isArray(value) ? JSON.stringify(value) : String(value)))
+      }
+      // DGL treats an unescaped leading @ as a file input.
+      const hint = request.controlType === 'pose' ? 'Follow the pose in Picture 1 closely. '
+        : request.controlType === 'depth' ? 'Follow the depth map in Picture 1. ' : ''
+      const prompt = /picture\s*1/i.test(request.prompt) ? request.prompt.trim() : hint + request.prompt.trim()
+      args.push('--dgl-input', 'prompt=' + prompt.replace(/^@/, '@@'),
+        '--dgl-input', 'negative=' + (request.negativePrompt || '').trim().replace(/^@/, '@@'))
+      if (profile.krea2.clipOnCpu) args.push('--backend', 'te=cpu')
+      if (profile.krea2.offloadToCpu) args.push('--offload-to-cpu')
+      if (request.dryRun) await execFileAsync(exe, [...args, '--check'], { signal, windowsHide: true })
+      onLog(`[Krea2] 前 ${guideSteps} 步使用 ${first.file}，后 ${steps - guideSteps} 步独立收尾。`)
+      return { ...await runSdCli(ctx, exe, args, outputFile), applied, models: guide.models }
+    }
     let promptText = request.prompt.trim()
-    if (request.loras && request.loras.length > 0) {
-      for (const lora of request.loras) {
+    if (loras.length > 0) {
+      for (const lora of loras) {
         assertModelFile('krea2', 'loras', lora.file)
         const relNormalized = lora.file.replace(/\\/g, '/')
         const ext = path.extname(relNormalized)
@@ -137,8 +186,7 @@ export const krea2Adapter: EngineAdapter = {
           signal
         )
         const extraArgs: Record<string, unknown> = {
-          sample_steps: steps,
-          cfg_scale: cfg,
+          sample_params: { sample_steps: steps, guidance: { txt_cfg: cfg } },
           seed
         }
         if (request.negativePrompt?.trim()) {
@@ -164,8 +212,8 @@ export const krea2Adapter: EngineAdapter = {
           throw new Error(`HTTP ${resp.status} ${errText.slice(0, 160)}`)
         }
         const json = (await resp.json()) as { data?: Array<{ b64_json?: string }> }
-        const items = (json.data || []).filter((d) => d.b64_json)
-        if (items.length === 0) {
+        const items = json.data || []
+        if (items.length === 0 || items.some((d) => !d.b64_json)) {
           throw new Error('sd-server 未返回有效图像数据')
         }
         const savedPaths: string[] = []
@@ -179,6 +227,7 @@ export const krea2Adapter: EngineAdapter = {
         onLog(`[Krea2 常驻] 生成完成，共输出 ${savedPaths.length} 张图像（模型继续保留热缓存）。`)
         return {
           outputPath: savedPaths[0],
+          applied,
           extraOutputPaths: savedPaths.slice(1),
           mediaType: 'image',
           commandPreview: cmdPreview
@@ -250,63 +299,69 @@ export const krea2Adapter: EngineAdapter = {
     if (profile.krea2.clipOnCpu) args.push('--clip-on-cpu')
     if (profile.krea2.vaeTiling) args.push('--vae-tiling')
 
-    const commandPreview = `sd-cli.exe ${args.map((a) => (a.includes(' ') ? `"${a}"` : a)).join(' ')}`
-    onLog(`[Krea2] 执行命令: ${commandPreview}`)
+    return { ...await runSdCli(ctx, exe, args, outputFile), applied }
+  }
+}
 
-    if (request.dryRun) {
-      return {
-        outputPath: '',
-        mediaType: 'image',
-        commandPreview,
-        dryRunOnly: true,
-        stdoutSummary: 'Krea2 参数与模型文件校验通过（dry-run）。'
-      }
-    }
+async function runSdCli(ctx: EngineRunContext, exe: string, args: string[], outputFile: string): Promise<EngineRunResult> {
+  const { request, outputDir, signal, onLog } = ctx
+  const label = request.mode === 'krea2-upscale' ? 'RealESRGAN Anime 6B' : 'Krea2'
+  const commandPreview = `sd-cli.exe ${args.map((a) => (a.includes(' ') ? `"${a}"` : a)).join(' ')}`
+  onLog(`[${label}] 执行命令: ${commandPreview}`)
 
-    const code = await new Promise<number>((resolve, reject) => {
-      const child = spawn(exe, args, {
-        cwd: path.dirname(exe),
-        env: { ...process.env, PATH: `${path.dirname(exe)};${ENGINE_DIRS.krea2};${process.env.PATH || ''}` },
-        windowsHide: true
-      })
-      const push = (chunk: Buffer) => {
-        for (const line of chunk.toString('utf-8').split(/\r?\n/)) {
-          if (line.trim()) onLog(line.trim())
-        }
-      }
-      child.stdout.on('data', push)
-      child.stderr.on('data', push)
-      const onAbort = () => {
-        child.kill('SIGTERM')
-        reject(new Error('任务已取消'))
-      }
-      signal.addEventListener('abort', onAbort, { once: true })
-      child.on('error', (err) => {
-        signal.removeEventListener('abort', onAbort)
-        reject(err)
-      })
-      child.on('close', (exitCode) => {
-        signal.removeEventListener('abort', onAbort)
-        resolve(exitCode ?? -1)
-      })
-    })
-
-    if (code !== 0) {
-      throw new Error(`Krea2 (sd-cli) 执行失败，退出码 ${code}`)
-    }
-    const produced = fs
-      .readdirSync(outputDir)
-      .filter((f) => /^output.*\.png$/i.test(f))
-      .sort()
-      .map((f) => path.join(outputDir, f))
-    if (produced.length === 0) {
-      throw new Error(`Krea2 未生成输出文件：${outputFile}`)
-    }
+  if (request.dryRun) {
     return {
-      outputPath: produced[0],
-      extraOutputPaths: produced.slice(1),
+      outputPath: '',
       mediaType: 'image',
-      commandPreview
+      commandPreview,
+      dryRunOnly: true,
+      stdoutSummary: `${label} 参数与模型文件校验通过（dry-run）。`
     }
+  }
+
+  const code = await new Promise<number>((resolve, reject) => {
+    const child = spawn(exe, args, {
+      cwd: path.dirname(exe),
+      env: { ...process.env, PATH: `${path.dirname(exe)};${ENGINE_DIRS.krea2};${process.env.PATH || ''}` },
+      windowsHide: true
+    })
+    const push = (chunk: Buffer) => {
+      for (const line of chunk.toString('utf-8').split(/\r?\n/)) {
+        if (line.trim()) onLog(line.trim())
+      }
+    }
+    child.stdout.on('data', push)
+    child.stderr.on('data', push)
+    const onAbort = () => {
+      child.kill('SIGTERM')
+      reject(new Error('任务已取消'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    child.on('error', (err) => {
+      signal.removeEventListener('abort', onAbort)
+      reject(err)
+    })
+    child.on('close', (exitCode) => {
+      signal.removeEventListener('abort', onAbort)
+      resolve(exitCode ?? -1)
+    })
+  })
+
+  if (code !== 0) {
+    throw new Error(`${label} (sd-cli) 执行失败，退出码 ${code}`)
+  }
+  const produced = fs
+    .readdirSync(outputDir)
+    .filter((f) => /^output.*\.png$/i.test(f))
+    .sort()
+    .map((f) => path.join(outputDir, f))
+  if (produced.length === 0) {
+    throw new Error(`${label} 未生成输出文件：${outputFile}`)
+  }
+  return {
+    outputPath: produced[0],
+    extraOutputPaths: produced.slice(1),
+    mediaType: 'image',
+    commandPreview
   }
 }

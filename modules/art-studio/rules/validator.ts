@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DATA_ROOT, ENGINE_DIRS, MODEL_DIRS, RUNTIME_ROOT, type EngineId } from '../config.js'
 import type { HardwareProfile } from './hardware.js'
+import { CONTROL_LABELS, REF_ROLES, controlConflict, h3FrameCount, isMediaTool, type ReferenceRole, TASK_MODES, type TaskMode, type ControlType } from './media-modes.js'
 
 export class ValidationError extends Error {
   constructor(message: string) {
@@ -43,7 +44,7 @@ export function assertModelFile(engine: EngineId, subdir: string, filename: stri
   }
   const full = path.join(MODEL_DIRS[engine], subdir, ...normalized.split('/'))
   assertInsideRoot(full, MODEL_DIRS[engine], `模型文件 ${filename}`)
-  if (!fs.existsSync(full)) {
+  if (!fs.statSync(full, { throwIfNoEntry: false })?.isFile()) {
     throw new ValidationError(`缺少模型文件：${engine}/${subdir}/${filename}`)
   }
   return full
@@ -78,22 +79,13 @@ export function assertEngineBinary(engine: EngineId, exeName: string): string {
 
 export function assertDataFile(filePath: string, label = '输入文件'): string {
   const full = assertInsideRoot(filePath, DATA_ROOT, label)
-  if (!fs.existsSync(full)) {
+  if (!fs.statSync(full, { throwIfNoEntry: false })?.isFile()) {
     throw new ValidationError(`${label}不存在：${path.basename(filePath)}`)
   }
   return full
 }
 
-export type TaskMode =
-  | 'krea2-txt2img'
-  | 'krea2-ref'
-  | 'moss-txt2img'
-  | 'moss-img2img'
-  | 'moss-inpaint'
-  | 'moss-ref-edit'
-  | 'tela-image'
-  | 'tela-video'
-  | 'tela-upscale'
+export type { ControlType, TaskMode } from './media-modes.js'
 
 export interface LoraSpec {
   file: string
@@ -127,10 +119,25 @@ export interface GenerationRequest {
   /** Input media file paths (relative to data/ or absolute inside DATA_ROOT) */
   canvasPath?: string
   maskPath?: string
+  maskRegions?: Array<{ name: string; maskPath: string; prompt: string }>
   firstFramePath?: string
   lastFramePath?: string
   refPaths?: string[]
+  refRoles?: ReferenceRole[]
+  refSourceNames?: string[]
+  refPins?: Array<number | null>
+  editStartFrame?: number
+  extendPath?: string
+  shots?: Array<{ prompt: string; frames: number; chain?: boolean }>
   upscaleInputPath?: string
+  videoInputPath?: string
+  dubPath?: string
+  subtitlePath?: string
+  controlType?: ControlType
+  /** Krea2 出图后交给 MOSS 的独立精修指令。 */
+  refinePrompt?: string
+  /** 只重绘蒙版附近区域，贴回原尺寸底图。 */
+  localRefine?: boolean
   /** Tela audio mode: 'off' | 'sync' | 'keep' */
   audioMode?: 'off' | 'sync' | 'keep'
   /** Parent version ID when chained from an existing gallery artwork */
@@ -139,11 +146,149 @@ export interface GenerationRequest {
   dryRun?: boolean
 }
 
+// 版本保留可编辑的原提示，执行时才组合用途和当前选区，避免复用时反复追加。
+export function renderPrompt(req: GenerationRequest): string {
+  const local = req.maskRegions?.find((r) => r.maskPath === req.maskPath)?.prompt
+  const roles = req.refRoles?.flatMap((role, i) => {
+    if (role === '通用' || (!i && req.controlType)) return []
+    const label = req.engine === 'tela' ? '<Picture ' + (i + 1) + '>' : '参考图 ' + (i + 1)
+    return [label + ' 仅参考' + role + '。']
+  }) || []
+  return [req.prompt, local, ...roles].map((s) => s?.trim()).filter(Boolean).join('\n')
+}
+
 export function validateGenerationRequest(req: GenerationRequest, profile: HardwareProfile): void {
   if (!['krea2', 'moss', 'tela'].includes(req.engine)) {
     throw new ValidationError(`未知引擎：${req.engine}`)
   }
-  if (req.mode !== 'tela-upscale' && (!req.prompt || !req.prompt.trim())) {
+  if (!TASK_MODES.includes(req.mode) || !req.mode.startsWith(req.engine + '-')) {
+    throw new ValidationError('创作模式与引擎不匹配。')
+  }
+  if (req.seed !== undefined && (!Number.isSafeInteger(req.seed) || req.seed < -1 || req.seed > 0xffffffff)) {
+    throw new ValidationError('种子须为整数，0 或 -1 表示随机。')
+  }
+  if (req.refPaths !== undefined && (!Array.isArray(req.refPaths) || req.refPaths.some((p) => typeof p !== 'string'))) {
+    throw new ValidationError('参考图必须是图片路径列表。')
+  }
+  const refs = req.refPaths || []
+  if (req.refSourceNames !== undefined && (!Array.isArray(req.refSourceNames) || req.refSourceNames.length !== refs.length ||
+      req.refSourceNames.some((name) => typeof name !== 'string' || !name || /[\\/]/.test(name)))) {
+    throw new ValidationError('导入的图片名与参考图不对应。')
+  }
+  if (req.refRoles !== undefined && (!Array.isArray(req.refRoles) || req.refRoles.length !== refs.length ||
+      req.refRoles.some((role) => !REF_ROLES.includes(role)))) throw new ValidationError('每张参考图需要一个有效的用途，按相同顺序填写 refPaths 和 refRoles。')
+  if (refs.length && !['krea2-ref', 'moss-ref-edit', 'tela-image', 'tela-video', 'tela-video-edit'].includes(req.mode)) {
+    throw new ValidationError('当前模式不会读取参考图。请选 moss-ref-edit 或 krea2-ref，局部重绘请先完成参考编辑再传底图与蒙版。')
+  }
+  if (refs.some((p) => !/\.(png|jpe?g|webp|bmp)$/i.test(p))) throw new ValidationError('参考图须提供 PNG、JPEG、WebP 或 BMP 文件。')
+  if (req.mode === 'krea2-ref' && !refs.length) throw new ValidationError('Krea2 参考模式缺少参考图，请补充 refPaths。')
+  if (req.canvasPath && !['moss-inpaint', 'moss-img2img', 'krea2-control'].includes(req.mode)) {
+    throw new ValidationError('此模式不会读取底图。多图复刻请将原图与人设图一起放入 refPaths，并逐张标明用途。')
+  }
+  if (req.maskPath && req.mode !== 'moss-inpaint') throw new ValidationError('只有 MOSS 蒙版重绘会读取蒙版。请先完成参考编辑，再用成图做局部重绘。')
+  if (req.upscaleInputPath && !['krea2-upscale', 'tela-upscale', 'tela-seedvr2'].includes(req.mode)) {
+    throw new ValidationError('只有超分会读取 upscaleInputPath。绘画参考图请放入 refPaths，并逐张标明用途。')
+  }
+  if (req.videoInputPath && !['tela-video-edit', 'tela-interpolate', 'tela-dub'].includes(req.mode)) {
+    throw new ValidationError('此模式不会读取 videoInputPath。请选视频编辑、插帧或配音。')
+  }
+  if (req.loras !== undefined) {
+    if (!Array.isArray(req.loras)) throw new ValidationError('LoRA 必须是文件名和强度组成的列表。')
+    if (req.loras.length && isMediaTool(req.mode)) throw new ValidationError('此后处理模式不会使用附加 LoRA，请在绘图步骤指定。')
+    for (const l of req.loras) {
+      if (!l || typeof l.file !== 'string' || !l.file.trim()) throw new ValidationError('请填写 LoRA 文件名。')
+      if (!Number.isFinite(l.strength) || l.strength < -2 || l.strength > 3) {
+        throw new ValidationError(`LoRA ${l.file} 强度应在 -2.0 到 3.0 之间。`)
+      }
+    }
+  }
+  if ((req.mode === 'krea2-ref' && refs.length > 2) || (req.engine === 'tela' && refs.length > 4)) {
+    throw new ValidationError('参考图过多，请先确定角色与姿势，再另用一次局部重绘处理服饰或背景。')
+  }
+  if (req.maskRegions !== undefined) {
+    if (req.mode !== 'moss-inpaint' || !Array.isArray(req.maskRegions) ||
+        req.maskRegions.some((r) => !r || typeof r.name !== 'string' || !r.name.trim() ||
+          typeof r.prompt !== 'string' || typeof r.maskPath !== 'string' || !r.maskPath.trim()) ||
+        !req.maskRegions.some((r) => r.maskPath === req.maskPath) ||
+        new Set(req.maskRegions.map((r) => r.maskPath)).size !== req.maskRegions.length) {
+      throw new ValidationError('请选择与底图匹配的已保存选区。')
+    }
+    for (const r of req.maskRegions) assertInsideRoot(r.maskPath, DATA_ROOT, '选区蒙版')
+  }
+  if (req.editStartFrame !== undefined && (req.mode !== 'tela-video-edit' || !Number.isSafeInteger(req.editStartFrame) || req.editStartFrame < 0)) {
+    throw new ValidationError('重做起点须为从 0 开始的整数帧。')
+  }
+  if (req.mode !== 'tela-video' && [req.extendPath, req.refPins, req.shots, req.firstFramePath, req.lastFramePath].some((v) => v !== undefined)) {
+    throw new ValidationError('首尾帧、分镜、续写和帧定位仅用于 H3 视频生成。')
+  }
+  if (req.mode === 'tela-video') {
+    if (req.audioMode !== undefined && !['off', 'sync'].includes(req.audioMode)) throw new ValidationError('生成新片可选静音或同步生成。保留原声请用视频编辑。')
+    if ([req.firstFramePath, req.lastFramePath, ...refs].some((p) => p !== undefined &&
+        (typeof p !== 'string' || !/\.(png|jpe?g|webp|bmp)$/i.test(p)))) throw new ValidationError('关键帧和造型参考须为图片。')
+    if (req.extendPath !== undefined && (typeof req.extendPath !== 'string' || !/\.(mp4|mov|webm|mkv)$/i.test(req.extendPath) ||
+        req.firstFramePath || req.shots)) throw new ValidationError('续写使用原片结尾，请移除首帧和分镜后再试。')
+    if (req.shots !== undefined && (!Array.isArray(req.shots) || req.shots.length < 2 || req.shots.length > 64 ||
+        req.shots.some((s) => !s || typeof s.prompt !== 'string' || !s.prompt.trim() || !Number.isInteger(s.frames) ||
+          s.frames < 9 || s.frames > profile.tela.maxVideoFrames || (s.chain !== undefined && typeof s.chain !== 'boolean')))) {
+      throw new ValidationError('分镜需 2–64 段，每段填写提示词并使用当前硬件允许的帧数。')
+    }
+    if (req.refPins !== undefined) {
+      const count = h3FrameCount(req.frames ?? profile.tela.defaultVideoFrames)
+      if (req.shots || !Array.isArray(req.refPins) || req.refPins.length !== refs.length ||
+          req.refPins.some((pin, i, all) => pin !== null && (!Number.isInteger(pin) || pin < (req.extendPath ? 5 : 1) ||
+            pin >= count - 1 || all.indexOf(pin) !== i))) {
+        throw new ValidationError('中间关键帧应在首尾之间且互不重叠。分镜请分段设定，续写前 5 帧留给原片。')
+      }
+    }
+  }
+  if (req.controlType !== undefined || req.mode === 'krea2-control') {
+    if (!['krea2-control', 'krea2-ref'].includes(req.mode) ||
+        !Object.hasOwn(CONTROL_LABELS, req.controlType || '')) {
+      throw new ValidationError('请选择精细线稿、粗线稿、人物骨架或深度图。')
+    }
+    const input = req.mode === 'krea2-control' ? req.canvasPath : req.refPaths?.[0]
+    if (!input || !/\.(png|jpe?g|webp|bmp)$/i.test(input)) throw new ValidationError('提取控制图需要一张静态图片。')
+    if (req.mode === 'krea2-ref') {
+      const conflict = controlConflict(req.controlType!, req.refRoles?.[0])
+      if (conflict) throw new ValidationError(conflict)
+      const steps = req.steps ?? 8
+      if (!Number.isInteger(steps) || steps < 2 || steps > 100) throw new ValidationError('控制图分两段绘制，需设置 2–100 步。')
+      if (req.refPaths!.length > 2) throw new ValidationError('自动控制最多接受一张原图和一张参考图。')
+    }
+  }
+  if (req.refinePrompt !== undefined &&
+      (!['krea2-ref', 'krea2-txt2img'].includes(req.mode) || typeof req.refinePrompt !== 'string' || !req.refinePrompt.trim() || (req.batchCount ?? 1) !== 1)) {
+    throw new ValidationError('串联精修需要单张 Krea2 出图和一条 MOSS 精修指令。')
+  }
+  if (req.localRefine && req.mode !== 'moss-inpaint') throw new ValidationError('局部精修需要选择 MOSS 蒙版重绘。')
+  if (req.mode !== 'tela-dub' && (req.dubPath !== undefined || req.subtitlePath !== undefined)) throw new ValidationError('请先切换到配音与字幕。')
+  if (req.mode === 'tela-dub' || req.mode === 'tela-interpolate' || req.mode === 'tela-video-edit') {
+    if (!req.videoInputPath || !/\.(mp4|mov|webm|mkv)$/i.test(req.videoInputPath)) throw new ValidationError('请指定要处理的原视频。')
+    if (req.mode === 'tela-video-edit' && (req.refPaths?.length ?? 0) > 4) throw new ValidationError('视频编辑最多可附加 4 张参考图。')
+  }
+  if (req.mode === 'tela-dub') {
+    if (!(req.dubPath || req.subtitlePath) ||
+      (req.dubPath !== undefined && (typeof req.dubPath !== 'string' || !/\.wav$/i.test(req.dubPath))) ||
+      (req.subtitlePath !== undefined && (typeof req.subtitlePath !== 'string' || !/\.srt$/i.test(req.subtitlePath)))) {
+      throw new ValidationError('请指定 WAV 配音或 SRT 字幕。')
+    }
+    return
+  }
+  if (req.mode === 'krea2-control' || req.mode === 'tela-interpolate') return
+  if (req.mode === 'tela-seedvr2' || req.mode === 'tela-upscale') {
+    if (!req.upscaleInputPath || !/\.(png|jpe?g|webp|bmp|mp4|mov|webm|mkv)$/i.test(req.upscaleInputPath)) {
+      throw new ValidationError('请指定要放大的原图或原片。')
+    }
+    return
+  }
+  if (req.mode === 'krea2-upscale') {
+    if (!req.upscaleInputPath?.trim()) throw new ValidationError('请指定要放大的原图或原片。')
+    if (!/\.(png|jpe?g|webp|bmp)$/i.test(req.upscaleInputPath)) {
+      throw new ValidationError('RealESRGAN Anime 6B 仅支持 PNG、JPEG、WebP 和 BMP 静态图片。')
+    }
+    return
+  }
+  if (typeof req.prompt !== 'string' || (!req.prompt.trim() && !req.shots && !req.maskRegions?.some((r) => r.maskPath === req.maskPath && r.prompt.trim()))) {
     throw new ValidationError('请填写创作提示词（Prompt）。')
   }
   const w = req.width ?? (req.engine === 'tela' ? profile.tela.defaultImageWidth : profile.krea2.defaultWidth)
@@ -152,7 +297,7 @@ export function validateGenerationRequest(req: GenerationRequest, profile: Hardw
     throw new ValidationError(`画幅尺寸 ${w}×${h} 超出合理范围（256–4096）。`)
   }
   const align = req.engine === 'tela' ? 32 : 16
-  if (req.mode !== 'tela-upscale' && (w % align !== 0 || h % align !== 0)) {
+  if (w % align !== 0 || h % align !== 0) {
     const rw = Math.round(w / align) * align
     const rh = Math.round(h / align) * align
     throw new ValidationError(
@@ -165,9 +310,9 @@ export function validateGenerationRequest(req: GenerationRequest, profile: Hardw
   if (req.engine === 'moss' && w * h > profile.moss.maxPixels) {
     throw new ValidationError(`当前硬件档位（${profile.name}）下 MOSS 单图最大像素为 ${profile.moss.maxPixels}，请适当调小尺寸。`)
   }
-  if (req.mode === 'tela-video') {
+  if (req.mode === 'tela-video' || req.mode === 'tela-video-edit') {
     const frames = req.frames ?? profile.tela.defaultVideoFrames
-    if (frames < 9 || frames > profile.tela.maxVideoFrames) {
+    if (!Number.isInteger(frames) || frames < 9 || frames > profile.tela.maxVideoFrames) {
       throw new ValidationError(`当前硬件档位（${profile.name}）下视频帧数应在 9–${profile.tela.maxVideoFrames} 之间。`)
     }
   }
@@ -181,15 +326,5 @@ export function validateGenerationRequest(req: GenerationRequest, profile: Hardw
   }
   if (req.mode === 'moss-ref-edit' && (!req.refPaths || req.refPaths.length === 0 || req.refPaths.length > 4)) {
     throw new ValidationError('MOSS 多图参考编辑需要 1–4 张参考图。')
-  }
-  if (req.mode === 'tela-upscale' && !req.upscaleInputPath) {
-    throw new ValidationError('超分辨率放大需要指定已有图片或视频。')
-  }
-  if (req.loras) {
-    for (const l of req.loras) {
-      if (l.strength < -2 || l.strength > 3) {
-        throw new ValidationError(`LoRA ${l.file} 强度应在 -2.0 到 3.0 之间。`)
-      }
-    }
   }
 }

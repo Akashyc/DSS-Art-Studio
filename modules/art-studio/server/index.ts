@@ -97,6 +97,8 @@ const MIME: Record<string, string> = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.mkv': 'video/x-matroska',
   '.webm': 'video/webm',
   '.json': 'application/json; charset=utf-8',
   '.woff2': 'font/woff2'
@@ -173,15 +175,18 @@ function broadcast(event: string, payload: unknown) {
 }
 
 downloadManager.on('update', (state) => broadcast('download', state))
-downloadManager.on('inventory-changed', () => broadcast('inventory', getFullAssetInventory()))
+function refreshInventory() {
+  void getFullAssetInventory().then((inv) => broadcast('inventory', inv)).catch((err) => console.error('模型扫描失败', err))
+}
+downloadManager.on('inventory-changed', refreshInventory)
 loraDownloader.on('update', (job) => broadcast('lora-download', job))
-loraDownloader.on('inventory-changed', () => broadcast('inventory', getFullAssetInventory()))
+loraDownloader.on('inventory-changed', refreshInventory)
 taskQueue.on('task', (task) => broadcast('task', task))
 taskQueue.on('tasks-sync', (tasks) => broadcast('tasks-sync', tasks))
 taskQueue.on('gallery-changed', (version) => broadcast('gallery', version))
 trainingManager.on('run', (run) => broadcast('training-run', run))
 trainingManager.on('env', (env) => broadcast('training-env', env))
-trainingManager.on('inventory-changed', () => broadcast('inventory', getFullAssetInventory()))
+trainingManager.on('inventory-changed', refreshInventory)
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -233,7 +238,7 @@ const server = http.createServer(async (req, res) => {
 
     // Assets & Downloads
     if (req.method === 'GET' && pathname === '/api/assets') {
-      const inv = getFullAssetInventory()
+      const inv = await getFullAssetInventory()
       downloadManager.clearStaleForInstalled(new Set(inv.catalog.filter((c) => c.installed).map((c) => c.entry.id)))
       return sendJson(res, 200, {
         ...inv,
@@ -242,7 +247,7 @@ const server = http.createServer(async (req, res) => {
       })
     }
     if (req.method === 'POST' && pathname === '/api/assets/scan') {
-      const inv = getFullAssetInventory()
+      const inv = await getFullAssetInventory()
       downloadManager.clearStaleForInstalled(new Set(inv.catalog.filter((c) => c.installed).map((c) => c.entry.id)))
       return sendJson(res, 200, {
         ...inv,
@@ -338,6 +343,7 @@ const server = http.createServer(async (req, res) => {
           ? portableNode
           : process.execPath
         : path.join(PROJECT_ROOT, 'node_modules', '.bin', 'tsx.cmd')
+      const serviceUrl = `http://${SERVER_HOST}:${SERVER_PORT}`
       const genericJson = {
         mcpServers: {
           dss_art_studio: {
@@ -345,21 +351,22 @@ const server = http.createServer(async (req, res) => {
             args: [mcpEntry],
             cwd: PROJECT_ROOT,
             env: {
-              DSS_ART_STUDIO_URL: `http://${SERVER_HOST}:${SERVER_PORT}`
+              DSS_ART_STUDIO_URL: serviceUrl
             }
           }
         }
       }
-      const codexCmd = `codex -c 'mcp_servers.dss_art_studio.command="${cmdBin.replace(/\\/g, '\\\\')}"' -c 'mcp_servers.dss_art_studio.args=["${mcpEntry.replace(/\\/g, '\\\\')}"]' -c 'mcp_servers.dss_art_studio.cwd="${PROJECT_ROOT.replace(/\\/g, '\\\\')}"'`
+      const codexCmd = `codex -c 'mcp_servers.dss_art_studio.env.DSS_ART_STUDIO_URL="${serviceUrl}"' -c 'mcp_servers.dss_art_studio.command="${cmdBin.replace(/\\/g, '\\\\')}"' -c 'mcp_servers.dss_art_studio.args=["${mcpEntry.replace(/\\/g, '\\\\')}"]' -c 'mcp_servers.dss_art_studio.cwd="${PROJECT_ROOT.replace(/\\/g, '\\\\')}"'`
       return sendJson(res, 200, {
-        serviceUrl: `http://${SERVER_HOST}:${SERVER_PORT}`,
+        serviceUrl,
         entryPath: mcpEntry,
         genericJson,
         codexCmd,
         tools: [
           { name: 'art_capabilities', desc: '查询就绪引擎、模型、LoRA 清单、推荐搭配与硬件档位' },
-          { name: 'art_generate', desc: '提交 Tela / Krea2 / MOSS 生图、改图、视频或 2x 超分任务' },
-          { name: 'art_task_status', desc: '查看任务队列状态、实时日志与成品路径' },
+          { name: 'art_generate', desc: '按图片用途选模式，自动补齐必需 LoRA。双图复刻、精修、控制图、视频编辑、插帧和超分' },
+          { name: 'art_task_status', desc: '核对实际参考图、用途、LoRA 与强度，查看状态、日志与成品路径' },
+          { name: 'art_retry_task', desc: '核实原任务后沿用相同编号，仅重试失败步骤' },
           { name: 'art_list_gallery', desc: '列出作品版本库与历史参数' },
           { name: 'art_cancel_task', desc: '取消排队或运行中的任务' }
         ]
@@ -371,8 +378,9 @@ const server = http.createServer(async (req, res) => {
       const origName = path.basename(url.searchParams.get('filename') || 'image.png')
       const kind = url.searchParams.get('kind') === 'mask' ? 'mask' : 'input'
       const rawExt = path.extname(origName).toLowerCase()
-      const allowedExt = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.avif'])
-      const ext = allowedExt.has(rawExt) ? (rawExt === '.jpeg' ? '.jpg' : rawExt) : '.png'
+      const allowedExt = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.avif', '.mp4', '.mov', '.webm', '.mkv', '.wav', '.srt'])
+      if (!allowedExt.has(rawExt)) return sendJson(res, 400, { error: '不支持此素材格式。' })
+      const ext = rawExt === '.jpeg' ? '.jpg' : rawExt
       const maxBytes = 100 * 1024 * 1024
       fs.mkdirSync(INPUTS_ROOT, { recursive: true })
       const name = `${kind}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}${ext}`
@@ -386,7 +394,7 @@ const server = http.createServer(async (req, res) => {
           if (total > maxBytes) {
             ws.destroy()
             fs.rmSync(fullPath, { force: true })
-            return sendJson(res, 413, { error: '单张参考图超过 100 MB 上限。' })
+            return sendJson(res, 413, { error: '单个素材超过 100 MB 上限。' })
           }
           if (!ws.write(buf)) {
             await new Promise<void>((resolve) => ws.once('drain', resolve))
@@ -452,6 +460,13 @@ const server = http.createServer(async (req, res) => {
     // Tasks & Queue
     if (req.method === 'GET' && pathname === '/api/tasks') {
       return sendJson(res, 200, taskQueue.list())
+    }
+    if (req.method === 'GET' && pathname.startsWith('/api/tasks/')) {
+      const task = taskQueue.get(pathname.slice('/api/tasks/'.length))
+      return task ? sendJson(res, 200, task) : sendJson(res, 404, { error: '未找到该任务编号。' })
+    }
+    if (req.method === 'POST' && pathname.startsWith('/api/tasks/') && pathname.endsWith('/retry')) {
+      return sendJson(res, 200, taskQueue.retry(pathname.slice('/api/tasks/'.length, -'/retry'.length)))
     }
     if (req.method === 'POST' && pathname === '/api/tasks') {
       const body = await readJsonBody<GenerationRequest>(req)
@@ -612,7 +627,7 @@ const server = http.createServer(async (req, res) => {
           removed.push(sc)
         }
       }
-      broadcast('inventory', getFullAssetInventory())
+      broadcast('inventory', await getFullAssetInventory())
       return sendJson(res, 200, { ok: true, removed })
     }
     if (req.method === 'POST' && pathname === '/api/loras/batch-delete') {
@@ -636,7 +651,7 @@ const server = http.createServer(async (req, res) => {
         }
         count++
       }
-      broadcast('inventory', getFullAssetInventory())
+      broadcast('inventory', await getFullAssetInventory())
       return sendJson(res, 200, { ok: true, deletedCount: count })
     }
     if (req.method === 'POST' && pathname === '/api/loras/batch-move') {
@@ -669,7 +684,7 @@ const server = http.createServer(async (req, res) => {
         }
         count++
       }
-      broadcast('inventory', getFullAssetInventory())
+      broadcast('inventory', await getFullAssetInventory())
       return sendJson(res, 200, { ok: true, movedCount: count })
     }
 
@@ -759,7 +774,7 @@ const server = http.createServer(async (req, res) => {
       assertInsideRoot(destFile, loraRoot, 'LoRA 目标路径')
       fs.renameSync(tmpFile, destFile)
       const stat = fs.statSync(destFile)
-      broadcast('inventory', getFullAssetInventory())
+      broadcast('inventory', await getFullAssetInventory())
       return sendJson(res, 200, {
         ok: true,
         engine: targetEngine,
@@ -944,12 +959,13 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname.startsWith('/files/data/')) {
       const rel = pathname.slice('/files/data/'.length)
       const ext = path.extname(rel).toLowerCase()
-      if (!['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.avif', '.mp4', '.webm'].includes(ext)) {
+      const full = assertInsideRoot(path.join(DATA_ROOT, rel), DATA_ROOT, '工坊素材')
+      const folder = path.relative(DATA_ROOT, full).split(path.sep)[0].toLowerCase()
+      if (folder === 'archives' || !['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.avif', '.mp4', '.webm', '.mov', '.mkv'].includes(ext)) {
         res.writeHead(403)
         res.end('Forbidden')
         return
       }
-      const full = assertInsideRoot(path.join(DATA_ROOT, rel), DATA_ROOT, '工坊素材')
       return serveFile(res, full, req)
     }
 

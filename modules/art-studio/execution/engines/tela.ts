@@ -3,8 +3,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { DERIVED_ROOT, ENGINE_DIRS, MODEL_DIRS } from '../../config.js'
+import { h3FrameCount } from '../../rules/media-modes.js'
 import { assertDataFile, assertEngineBinary, assertModelFile, findEngineBinary } from '../../rules/validator.js'
 import { loadResidentSettings, residentManager } from '../resident.js'
+import { mediaSource, mediaWeights, pngSize, probeClip, processMedia, replaceClip, dubClip } from './media.js'
 import type { EngineAdapter, EngineDoctorResult, EngineRunContext, EngineRunResult } from './types.js'
 
 const execFileAsync = promisify(execFile)
@@ -116,6 +118,8 @@ export const telaAdapter: EngineAdapter = {
   },
 
   async run(ctx: EngineRunContext): Promise<EngineRunResult> {
+    if (ctx.request.mode === 'tela-dub') return dubClip(ctx)
+    if (ctx.request.mode === 'tela-interpolate') return processMedia(ctx)
     const exe = assertEngineBinary('tela', 'tela.exe')
     const { request, profile, outputDir, tempDir, signal, onLog } = ctx
     fs.mkdirSync(outputDir, { recursive: true })
@@ -123,45 +127,76 @@ export const telaAdapter: EngineAdapter = {
 
     const spillDir = path.join(tempDir, 'spill')
     fs.mkdirSync(spillDir, { recursive: true })
+    const editing = request.mode === 'tela-video-edit'
+    const seedVR = request.mode === 'tela-seedvr2'
+    const post = seedVR || request.mode === 'tela-upscale'
+    const light = profile.vramGb <= 8 && (editing || post)
+    const source = editing ? mediaSource(request.videoInputPath!, request.sourceVersionId) : undefined
+    const splice = request.editStartFrame !== undefined
+    let audioSource = editing && request.audioMode !== 'off' ? source : undefined
+    const silentFile = path.join(tempDir, 'silent.mp4')
     const args: string[] = [
       'render',
       '--models',
       MODEL_DIRS.tela,
       '--offline',
       '--vram-budget',
-      `${profile.vramGb}gb`,
+      light ? '3gb' : `${profile.vramGb}gb`,
       '--spill-dir',
       spillDir
     ]
     let mediaType: 'image' | 'video' = 'image'
     let outputFile = path.join(outputDir, 'output.png')
+    let applied: EngineRunResult['applied']
+    let models: string[] = []
 
-    if (request.mode === 'tela-upscale') {
-      const inputPath = assertDataFile(request.upscaleInputPath!, '超分输入文件')
+    if (post) {
+      const inputPath = mediaSource(request.upscaleInputPath!, request.sourceVersionId)
       const ext = path.extname(inputPath).toLowerCase()
       mediaType = ['.mp4', '.mov', '.webm', '.mkv'].includes(ext) ? 'video' : 'image'
       outputFile = path.join(outputDir, mediaType === 'video' ? 'output_2x.mp4' : 'output_2x.png')
-      // Verify RelayVSR weights exist in isolated models dir
-      assertModelFile('tela', 'diffusion_models', 'relayvsr_x2_lightx2v_int8_convrot.safetensors')
-      assertModelFile('tela', 'vae', 'relayvsr_flash_vae_x2_fp32.safetensors')
-      args.push('-i', inputPath, '--upscaler', 'relayvsr', '-o', outputFile)
+      let upscaler = 'relayvsr'
+      if (seedVR) {
+        const [model, vae] = await mediaWeights('tela-seedvr2')
+        models = [path.basename(model), path.basename(vae)]
+        upscaler = `${model}:x2:vae=${vae}:tile=256:batch=5:seed=${request.seed}`
+        applied = { seed: request.seed }
+      } else {
+        models = ['relayvsr_x2_lightx2v_int8_convrot.safetensors', 'relayvsr_flash_vae_x2_fp32.safetensors']
+        assertModelFile('tela', 'diffusion_models', models[0])
+        assertModelFile('tela', 'vae', models[1])
+      }
+      // Tela 0.5.26 RelayVSR can return one video frame and a full audio track.
+      let visualInput = inputPath
+      if (mediaType === 'video' && !seedVR && (await probeClip(inputPath, signal)).audio && !request.dryRun) {
+        audioSource = inputPath
+        visualInput = path.join(tempDir, 'visual.mkv')
+        await execFileAsync(assertEngineBinary('tela', 'ffmpeg.exe'), ['-v', 'error', '-i', inputPath,
+          '-map', '0:v:0', '-an', '-c:v', 'copy', visualInput], { signal, windowsHide: true })
+      }
+      args.push('-i', visualInput, '--upscaler', upscaler, '-o', audioSource ? silentFile : outputFile)
     } else {
       // Ensure core H3 weights exist and pass explicitly so default.txt preset doesn't mismatch
       const diffusion = request.diffusionFile || 'minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors'
       const diffusionPath = assertModelFile('tela', 'diffusion_models', diffusion)
       args.push('--checkpoint', diffusionPath)
-      if (request.textEncoderFile) {
-        args.push('--text-encoder', assertModelFile('tela', 'text_encoders', request.textEncoderFile))
+      if (request.textEncoderFile || editing) {
+        args.push('--text-encoder', assertModelFile('tela', 'text_encoders', request.textEncoderFile || 'qwen3vl_32b_minimax_h3_int4.safetensors'))
       }
 
-      const isVideo = request.mode === 'tela-video'
+      const isVideo = request.mode === 'tela-video' || editing
       mediaType = isVideo ? 'video' : 'image'
       outputFile = path.join(outputDir, isVideo ? 'output.mp4' : 'output.png')
 
       const width = request.width ?? (isVideo ? profile.tela.defaultVideoWidth : profile.tela.defaultImageWidth)
       const height = request.height ?? (isVideo ? profile.tela.defaultVideoHeight : profile.tela.defaultImageHeight)
-      const steps = request.steps ?? 4
-      const seed = request.seed && request.seed > 0 ? request.seed : Math.floor(Math.random() * 2147483647)
+      const steps = request.steps ?? (editing ? 8 : 4)
+      const seed = request.seed!
+      const loras = request.loras ?? (editing ? [{ file: 'pika_h3_flex_turbo_8step_hd_ref2va.safetensors', strength: 1 }] : [])
+      applied = { diffusionFile: diffusion, textEncoderFile: request.textEncoderFile || (editing ? 'qwen3vl_32b_minimax_h3_int4.safetensors' : undefined),
+        vaeFile: editing ? 'minimax_h3_video_vae_fp16.safetensors' : undefined, width, height, steps, cfg: 1, seed,
+        audioMode: editing && request.audioMode !== 'off' ? 'keep' : request.audioMode,
+        loras: loras.map((l) => l.file.includes('dwd_adapter') ? { ...l, strength: 1 } : l) }
 
       // Optional resident warm-cache path via `tela serve` (single-frame txt2img without refs/loras)
       const residentCfg = loadResidentSettings()
@@ -193,7 +228,8 @@ export const telaAdapter: EngineAdapter = {
           fs.writeFileSync(outputFile, Buffer.from(b64, 'base64'))
           residentManager.touchUsed()
           onLog('[Tela 常驻] 单帧生图完成（模型继续保留热缓存）。')
-          return { outputPath: outputFile, mediaType: 'image', commandPreview: cmdPreview }
+          return { outputPath: outputFile, mediaType: 'image', commandPreview: cmdPreview,
+            applied: { ...applied, textEncoderFile: undefined, negativePrompt: undefined } }
         } catch (err) {
           if (signal.aborted) throw new Error('任务已取消')
           onLog(`[Tela 常驻] 常驻通道异常（${err instanceof Error ? err.message : String(err)}），自动回退到 tela.exe render 执行...`)
@@ -201,11 +237,19 @@ export const telaAdapter: EngineAdapter = {
         }
       }
 
+      if (request.shots) {
+        const file = path.join(tempDir, 'storyboard.json')
+        fs.writeFileSync(file, JSON.stringify(request.shots.map((shot, i) => ({
+          prompt: [request.prompt.trim(), shot.prompt.trim()].filter(Boolean).join('\n'),
+          frames: h3FrameCount(shot.frames), chain: i > 0 && shot.chain !== false, seed: seed + i
+        }))), { flag: 'wx' })
+        args.push('--shots', '@' + file)
+      } else {
+        args.push('--prompt', request.prompt.trim())
+      }
       args.push(
-        '--prompt',
-        request.prompt.trim(),
         '-o',
-        outputFile,
+        audioSource || splice ? silentFile : outputFile,
         '--width',
         String(width),
         '--height',
@@ -221,17 +265,38 @@ export const telaAdapter: EngineAdapter = {
       }
 
       if (isVideo) {
-        const frames = request.frames ?? profile.tela.defaultVideoFrames
+        const frames = h3FrameCount(request.frames ?? profile.tela.defaultVideoFrames)
         args.push('--frames', String(frames))
-        if (request.firstFramePath) {
+        if (source) {
+          // Low-budget auto-selection otherwise expects the optional INT8 VAE.
+          assertModelFile('tela', 'vae', 'minimax_h3_video_vae_fp16.safetensors')
+          const clip = path.join(tempDir, 'reference.mp4')
+          const start = request.editStartFrame ?? 0
+          const original = await probeClip(source, signal)
+          if (splice && start + frames > Math.round(original.duration * 24)) throw new Error('所选片段超出原片时长，请前移起点或缩短片段。')
+          if (!request.dryRun) {
+            await execFileAsync(assertEngineBinary('tela', 'ffmpeg.exe'), ['-v', 'error', '-nostdin', '-n', '-i', source, '-an',
+              '-vf', 'fps=24,trim=start_frame=' + start + ',setpts=PTS-STARTPTS', '-frames:v', String(frames),
+              '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-crf', '15', clip], { signal, windowsHide: true })
+            if (splice && (await probeClip(clip, signal)).frames !== frames) throw new Error('选段可用画面不足，请缩短片段。')
+          }
+          args.push('--quant', 'vae-video-enc=fp16', '--quant', 'vae-video-dec=fp16',
+            '--ref', request.dryRun ? source : clip, '--audio', 'none')
+        } else if (request.firstFramePath) {
           args.push('--first-frame', assertDataFile(request.firstFramePath, '首帧图片'))
         }
-        if (request.lastFramePath) {
+        if (!editing && request.lastFramePath) {
           args.push('--last-frame', assertDataFile(request.lastFramePath, '尾帧图片'))
         }
-        if (request.audioMode === 'off') {
+        if (request.refPins) args.push('--pins', request.refPins.map((n) => n ?? 'none').join(','))
+        if (request.extendPath) {
+          const original = mediaSource(request.extendPath, request.sourceVersionId)
+          if ((await probeClip(original, signal)).frames < 5) throw new Error('续写原片至少需要 5 帧。')
+          args.push('--extend', original + ':5:no-audio')
+        }
+        if (!editing && request.audioMode === 'off') {
           args.push('--audio', 'none')
-        } else if (request.audioMode === 'sync') {
+        } else if (!editing && request.audioMode === 'sync') {
           args.push('--audio', 'generate')
         }
       } else {
@@ -245,8 +310,8 @@ export const telaAdapter: EngineAdapter = {
         }
       }
 
-      if (request.loras && request.loras.length > 0) {
-        for (const lora of request.loras) {
+      if (loras.length > 0) {
+        for (const lora of loras) {
           const loraPath = assertModelFile('tela', 'loras', lora.file)
           if (lora.file.includes('dwd_adapter')) {
             args.push('--dwd-adapter', loraPath)
@@ -279,6 +344,15 @@ export const telaAdapter: EngineAdapter = {
       }
     }
 
+    if (splice && source) {
+      onLog('[Tela] 正在将重做片段放回原片时间轴，另存完整视频...')
+      await replaceClip(ctx, source, silentFile, outputFile)
+    } else if (audioSource) {
+      onLog('[Tela] 正在封装源片音轨...')
+      await execFileAsync(assertEngineBinary('tela', 'ffmpeg.exe'), ['-v', 'error', '-i', silentFile, '-i', audioSource,
+        '-map', '0:v:0', '-map', '1:a:0?', '-c:v', 'copy', '-c:a', 'aac', '-af', 'apad', '-shortest', outputFile],
+      { signal, windowsHide: true })
+    }
     if (!fs.existsSync(outputFile)) {
       throw new Error(`Tela 进程退出成功，但未在目标路径找到输出文件：${outputFile}`)
     }
@@ -286,6 +360,9 @@ export const telaAdapter: EngineAdapter = {
     return {
       outputPath: outputFile,
       mediaType,
+      applied,
+      models,
+      imageSize: post && mediaType === 'image' ? pngSize(outputFile) : undefined,
       commandPreview
     }
   }

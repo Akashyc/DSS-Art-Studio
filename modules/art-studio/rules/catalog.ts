@@ -1,7 +1,8 @@
 import path from 'node:path'
 import { ENGINE_DIRS, MODEL_DIRS, type EngineId } from '../config.js'
+import { CONTROL_LABELS, MOSS_EDIT_LORA, type ControlType } from './media-modes.js'
 
-export type AssetKind = 'engine' | 'diffusion' | 'text_encoder' | 'vae' | 'lora' | 'mmproj' | 'config' | 'upscaler'
+export type AssetKind = 'engine' | 'diffusion' | 'text_encoder' | 'vae' | 'lora' | 'mmproj' | 'config' | 'upscaler' | 'processor'
 
 export interface CatalogFile {
   id: string
@@ -59,6 +60,98 @@ const krea2ModelDir = (sub: string) => path.join(MODEL_DIRS.krea2, sub)
 const mossModelDir = (sub: string) => path.join(MODEL_DIRS.moss, sub)
 const telaModelDir = (sub: string) => path.join(MODEL_DIRS.tela, sub)
 
+export const ANIME_6B: CatalogFile = {
+  id: 'realesrgan-anime-6b',
+  filename: 'RealESRGAN_x4plus_anime_6B.pth',
+  targetDir: krea2ModelDir('upscale_models'),
+  url: 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth',
+  guideUrl: 'https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.2.4',
+  expectedSize: 17938799,
+  sha256: 'f872d837d3c90ed2e05227bed711af5671a6fd1c9f7d7e91c911a61f155e99da'
+}
+
+function mediaFile(id: string, repo: string, file: string, root: string, expectedSize: number, sha256: string): CatalogFile {
+  const guideUrl = 'https://huggingface.co/' + repo
+  return { id, filename: path.basename(file), targetDir: path.join(root, path.dirname(file)),
+    url: guideUrl + '/resolve/main/' + file, guideUrl, expectedSize, sha256 }
+}
+
+const controlDir = krea2ModelDir('controlnet_aux')
+export const KREA_IDENTITY = 'krea2_identity_edit_v2_r64.safetensors'
+export const KREA_STYLE = 'krea2_style_reference.safetensors'
+export const CONTROL_LORAS = {
+  lineart: { file: 'krea2_lineart_edit_v1.safetensors', strength: 0.85, repo: 'Cierpliwy/krea2_lineart_edit',
+    size: 457111984, sha256: 'ee6b97415bfcfe84eb3d622b0f1f904f700d655ed2b6403ca09f2d1e2d3f4abd' },
+  coarse: { file: 'krea2_lineart_coarse_edit_v1.safetensors', strength: 0.6, repo: 'Cierpliwy/krea2_lineart_edit',
+    size: 457111992, sha256: 'e3f1f33e559bf9ae6c4c737ffa98c23a7035c0da55063120f6e52237f2d94303' },
+  pose: { file: 'krea2_turbo_openpose_controlnet.safetensors', strength: 0.6, repo: 'thedeoxen/Krea-2-pose-controlnet',
+    size: 228587504, sha256: '0ddc3aafce4abdf7af3309b2f00c1bacdf15df1f2b4fb7adc9ff71795da90ecf' },
+  depth: { file: 'krea2_unidepth_depth_exp_v1.safetensors', strength: 0.8, repo: 'cicalooo/krea2_unidepth_depth',
+    size: 914160256, sha256: '7417770ae0f398a6771485b500ccad2d394340624f113cce56c7f4aa5a095948' }
+}
+
+export const MEDIA_ASSETS: CatalogEntry[] = [
+  ...(Object.keys(CONTROL_LABELS) as ControlType[]).map((type): CatalogEntry => {
+    const model = CONTROL_LORAS[type]
+    const id = 'guide-' + type
+    return {
+      id, engine: 'krea2', kind: 'lora', name: CONTROL_LABELS[type] + '参考 LoRA',
+      version: model.file, license: '详见模型卡', licenseUrl: 'https://huggingface.co/' + model.repo,
+      description: '用于 Krea2 自动参考。单独提取控制图无需此权重。', recommended: false,
+      vramHint: 'Krea2 · 参考图模式',
+      files: [mediaFile(id, model.repo, model.file, krea2ModelDir('loras'), model.size, model.sha256)]
+    }
+  }),
+  {
+    id: 'tela-seedvr2', engine: 'tela', kind: 'upscaler', name: 'SeedVR2 7B · 2× 细节超分',
+    version: '7B INT8 ConvRot', license: '详见模型卡', licenseUrl: 'https://huggingface.co/Comfy-Org/SeedVR2',
+    description: '放大照片、绘画和视频。8 GB 档使用 3 GB 预算和分块推理，实际峰值随画幅变化。',
+    vramHint: '模型与 VAE 共 8.83 GB', recommended: false,
+    files: [
+      mediaFile('seedvr2-7b', 'Comfy-Org/SeedVR2', 'diffusion_models/seedvr2_7b_int8_convrot.safetensors',
+        MODEL_DIRS.tela, 8334897976, '5aa0d25fc9d35e449b659d0c9a5dcb22e2a4fa04032101b95a39da42b32c1be6'),
+      mediaFile('seedvr2-vae', 'Comfy-Org/SeedVR2', 'vae/ema_vae_fp16.safetensors',
+        MODEL_DIRS.tela, 501324814, '20678548f420d98d26f11442d3528f8b8c94e57ee046ef93dbb7633da8612ca1')
+    ]
+  },
+  {
+    id: 'control-lineart', engine: 'krea2', kind: 'processor', name: '线稿提取 · 精细 / 粗线',
+    version: 'sk_model', license: '详见模型卡', licenseUrl: 'https://huggingface.co/lllyasviel/Annotators',
+    description: '提取轮廓和内部线条，供线稿上色、构图参考使用。', vramHint: '本地 CPU · 需安装媒体工具', recommended: false,
+    files: [
+      mediaFile('lineart-fine', 'lllyasviel/Annotators', 'sk_model.pth', path.join(controlDir, 'lllyasviel/Annotators'),
+        17173511, 'c686ced2a666b4850b4bb6ccf0748031c3eda9f822de73a34b8979970d90f0c6'),
+      mediaFile('lineart-coarse', 'lllyasviel/Annotators', 'sk_model2.pth', path.join(controlDir, 'lllyasviel/Annotators'),
+        17173511, '30a534781061f34e83bb9406b4335da4ff2616c95d22a585c1245aa8363e74e0')
+    ]
+  },
+  {
+    id: 'control-pose', engine: 'krea2', kind: 'processor', name: 'DWPose · 人物骨架提取',
+    version: '384 ONNX', license: '详见模型卡', licenseUrl: 'https://huggingface.co/yzd-v/DWPose',
+    description: '检测人物并生成黑底彩色骨架图。', vramHint: '本地 CPU · 需安装媒体工具', recommended: false,
+    files: [
+      mediaFile('pose-detector', 'yzd-v/DWPose', 'yolox_l.onnx', path.join(controlDir, 'yzd-v/DWPose'),
+        216746733, '7860ae79de6c89a3c1eb72ae9a2756c0ccfbe04b7791bb5880afabd97855a411'),
+      mediaFile('pose-keypoints', 'yzd-v/DWPose', 'dw-ll_ucoco_384.onnx', path.join(controlDir, 'yzd-v/DWPose'),
+        134399116, '724f4ff2439ed61afb86fb8a1951ec39c6220682803b4a8bd4f598cd913b1843')
+    ]
+  },
+  {
+    id: 'control-depth', engine: 'krea2', kind: 'processor', name: 'Depth Anything V2 · 深度图',
+    version: 'ViT-L', license: 'CC BY-NC 4.0', licenseUrl: 'https://huggingface.co/depth-anything/Depth-Anything-V2-Large',
+    description: '提取近亮远暗的相对深度图。Large 权重限非商业用途。', vramHint: '本地 CPU · 需安装媒体工具', recommended: false,
+    files: [mediaFile('depth-vitl', 'depth-anything/Depth-Anything-V2-Large', 'depth_anything_v2_vitl.pth',
+      path.join(controlDir, 'depth-anything/Depth-Anything-V2-Large'), 1341395338, 'a7ea19fa0ed99244e67b624c72b8580b7e9553043245905be58796a608eb9345')]
+  },
+  {
+    id: 'tela-interpolate', engine: 'tela', kind: 'processor', name: 'RIFE · 视频 2× 插帧',
+    version: '4.26', license: '详见模型卡', licenseUrl: 'https://huggingface.co/Comfy-Org/Frame-Interpolation',
+    description: '在相邻画面之间生成中间帧，保留片长与原声。', vramHint: '本地 CPU · 需安装媒体工具', recommended: false,
+    files: [mediaFile('rife-426', 'Comfy-Org/Frame-Interpolation', 'frame_interpolation/rife_v4.26.safetensors',
+      MODEL_DIRS.tela, 22674688, '151874592c877740e5db11522f4514df569eeafb0a0fcb2696f16e9e8d317c94')]
+  }
+]
+
 export const ASSET_CATALOG: CatalogEntry[] = [
   // ===================== ENGINES =====================
   {
@@ -93,7 +186,7 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     version: 'master-1300-43c763e',
     license: 'MIT',
     licenseUrl: 'https://github.com/leejet/stable-diffusion.cpp/blob/master-1300-43c763e/LICENSE',
-    description: 'Krea2 专用原生推理引擎（sd-cli.exe），支持 INT8 ConvRot、权重内存分担与多 LoRA。',
+    description: '支持 Krea2 生图、参考图和 RealESRGAN 独立图片超分。',
     vramHint: 'NVIDIA RTX 8 GB 起（自动内存分担）',
     recommended: true,
     files: [
@@ -148,6 +241,19 @@ export const ASSET_CATALOG: CatalogEntry[] = [
   },
 
   // ===================== KREA2 MODELS =====================
+  {
+    id: ANIME_6B.id,
+    engine: 'krea2',
+    kind: 'upscaler',
+    name: 'RealESRGAN Anime 6B · 动漫 4× 超分',
+    version: 'v0.2.2.4',
+    license: 'BSD-3-Clause',
+    licenseUrl: 'https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE',
+    description: '将立绘、插画和线稿按原图宽高各放大 4 倍。只需 sd.cpp 引擎和此模型，无需 Krea2 底模。',
+    vramHint: '128 像素分块推理',
+    recommended: true,
+    files: [ANIME_6B]
+  },
   {
     id: 'krea2-turbo-int8',
     engine: 'krea2',
@@ -246,7 +352,7 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     files: [
       {
         id: 'krea2-style-ref-lora',
-        filename: 'krea2_style_reference.safetensors',
+        filename: KREA_STYLE,
         targetDir: krea2ModelDir('loras'),
         url: 'https://huggingface.co/ostris/krea2_turbo_style_reference/resolve/main/krea2_style_reference.safetensors',
         guideUrl: 'https://huggingface.co/ostris/krea2_turbo_style_reference/tree/main'
@@ -267,7 +373,7 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     files: [
       {
         id: 'krea2-identity-edit-v2-r64',
-        filename: 'krea2_identity_edit_v2_r64.safetensors',
+        filename: KREA_IDENTITY,
         targetDir: krea2ModelDir('loras'),
         url: 'https://huggingface.co/conradlocke/krea2-identity-edit/resolve/main/krea2_identity_edit_v2_r64.safetensors',
         guideUrl: 'https://huggingface.co/conradlocke/krea2-identity-edit/tree/main'
@@ -353,7 +459,7 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     files: [
       {
         id: 'moss-edit-lora-file',
-        filename: 'moss_image_edit_lora_rank_64_bf16.safetensors',
+        filename: MOSS_EDIT_LORA,
         targetDir: mossModelDir('loras'),
         url: 'https://huggingface.co/chinoll/Moss-Image-Edit/resolve/main/adapter_model.safetensors',
         guideUrl: 'https://huggingface.co/chinoll/Moss-Image-Edit/tree/main',
@@ -594,7 +700,8 @@ export const ASSET_CATALOG: CatalogEntry[] = [
         guideUrl: 'https://github.com/sfumato-ai/tela/blob/v0.5.26/README.md#native-2d3d-upscaling---upscaler--relayvsr--seedvr2'
       }
     ]
-  }
+  },
+  ...MEDIA_ASSETS
 ]
 
 export const RECOMMENDED_PRESETS: RecommendedPreset[] = [
@@ -664,6 +771,19 @@ export const RECOMMENDED_PRESETS: RecommendedPreset[] = [
     defaultSteps: 2,
     defaultCfg: 1.0,
     requiredAssetIds: ['engine-tela', 'tela-h3-hybrid', 'tela-h3-encoder', 'tela-h3-vaes', 'tela-h3-loras']
+  },
+  {
+    id: 'tela-h3-edit-8step',
+    engine: 'tela',
+    name: 'H3 Flex · 视频编辑 8 步',
+    description: '将原片用作第一个视频参考，可叠加图片参考。默认保留原片音轨。',
+    vramProfile: 'vram-8g',
+    diffusionFile: 'minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors',
+    textEncoderFile: 'qwen3vl_32b_minimax_h3_int4.safetensors',
+    defaultLoras: [{ file: 'pika_h3_flex_turbo_8step_hd_ref2va.safetensors', strength: 1 }],
+    defaultSteps: 8,
+    defaultCfg: 1,
+    requiredAssetIds: ['engine-tela', 'tela-h3-hybrid', 'tela-h3-encoder', 'tela-h3-vaes', 'tela-h3-loras']
   }
 ]
 
@@ -695,7 +815,7 @@ export const FRIENDLY_LORA_META: Record<string, FriendlyModelMeta> = {
     description: '8 步高清多参考融合适配器，适合精细人物/物体参考（建议步数填 8）。'
   },
   // MOSS
-  'moss_image_edit_lora_rank_64_bf16.safetensors': {
+  [MOSS_EDIT_LORA]: {
     displayName: '[编辑] MOSS 参考图与指令编辑适配器',
     category: '编辑',
     description: '多图参考编辑（1–4 张）和按指令精准改图必需，推荐强度 1.0。'
@@ -726,12 +846,12 @@ export const FRIENDLY_LORA_META: Record<string, FriendlyModelMeta> = {
     category: '画风',
     description: '古典版画纹样与塔罗牌装饰风格，推荐强度 0.6–1.0。'
   },
-  'krea2_style_reference.safetensors': {
+  [KREA_STYLE]: {
     displayName: '[参考] Krea2 画风参考适配器',
     category: '参考',
     description: '搭配参考图使用，用于提取单张或双张参考图的笔触与色调。'
   },
-  'krea2_identity_edit_v2_r64.safetensors': {
+  [KREA_IDENTITY]: {
     displayName: '[参考] Krea 2 Identity Edit v2 (人物身份参考)',
     category: '参考',
     description: 'Krea2 人物身份保持与跨场景编辑专用适配器（r64 轻量版），推荐强度 0.8–1.0。'
@@ -767,14 +887,19 @@ export const FRIENDLY_LORA_META: Record<string, FriendlyModelMeta> = {
     description: '按粗略草图/线稿引导大形构图，保留更高自由度。'
   },
   'depth-control-lora.safetensors': {
-    displayName: '[控制] 深度图空间控制',
+    displayName: '[控制] 深度图 · ComfyUI 专用',
     category: '控制',
-    description: '按深度图控制前后景空间纵深关系。'
+    description: '需要扩展输入投影的专用节点，工坊 sd.cpp 无法直接加载。'
+  },
+  'krea2_unidepth_depth_exp_v1.safetensors': {
+    displayName: '[控制] UniDepth 深度参考 · 试用',
+    category: '控制',
+    description: '用于 Krea2 深度参考。原模型面向 Raw，Turbo 的构图跟随程度受画幅、提示词影响。'
   },
   'DWPoseKrea2Astro_epoch_15.safetensors': {
-    displayName: '[控制] DWPose 人物姿势控制',
+    displayName: '[控制] DWPose 文字生成骨架',
     category: '控制',
-    description: '按 DWPose 骨架图控制人物肢体动作。'
+    description: '按文字描述生成骨架图。已有骨架图时请选 OpenPose 人物姿势控制。'
   },
   'krea2_turbo_openpose_controlnet.safetensors': {
     displayName: '[控制] OpenPose 人物姿势控制',

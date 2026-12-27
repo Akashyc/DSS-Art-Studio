@@ -1,5 +1,6 @@
 import React from 'react'
 import { api } from '../api'
+import { mediaTitle } from '../../../rules/media-modes'
 import type { StudioTask } from '../types'
 import type { LightboxImage } from './ImageLightbox'
 
@@ -24,7 +25,9 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
   onPreviewImage,
   onToast
 }) => {
-  const visibleTasks = activeOnlyQueue
+  const [query, setQuery] = React.useState('')
+  const [found, setFound] = React.useState<StudioTask | null>(null)
+  const visibleTasks = found ? [tasks.find((t) => t.id === found.id) ?? found] : activeOnlyQueue
     ? tasks.filter((t) => t.status === 'running' || t.status === 'queued')
     : tasks.slice(0, 8)
 
@@ -39,7 +42,7 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
           <span className="badge badge-info">
             {tasks.filter((t) => t.status === 'running' || t.status === 'queued').length} 进行中
           </span>
-          <button type="button" className="btn btn-sm btn-ghost" onClick={onToggleActiveOnly}>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => { setFound(null); onToggleActiveOnly() }}>
             {activeOnlyQueue ? '显示最近记录' : '仅看进行中'}
           </button>
           {tasks.some((t) => t.status !== 'running' && t.status !== 'queued') && (
@@ -48,6 +51,7 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
               className="btn btn-sm"
               onClick={async () => {
                 await api.clearFinishedTasks()
+                setFound(null)
                 onToast('已清空已结束的任务记录')
               }}
             >
@@ -57,6 +61,20 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
         </div>
       </div>
 
+      <form className="actions-bar" onSubmit={async (event) => {
+        event.preventDefault()
+        try {
+          setFound(await api.getTask(query.trim()))
+        } catch (error) {
+          setFound(null)
+          onToast(String(error))
+        }
+      }}>
+        <input className="input" style={{ flex: 1 }} value={query} aria-label="任务编号" placeholder="输入任务编号查找"
+          onChange={(event) => { setQuery(event.target.value); setFound(null) }} />
+        <button className="btn btn-sm" disabled={!query.trim()}>查找</button>
+        {found && <button type="button" className="btn btn-sm" onClick={() => { setQuery(''); setFound(null) }}>返回</button>}
+      </form>
       {visibleTasks.length === 0 ? (
         <p className="card-sub" style={{ padding: '32px 0', textAlign: 'center' }}>
           {activeOnlyQueue
@@ -75,7 +93,7 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
                     ? '排队中'
                     : t.status === 'cancelled'
                       ? '已取消'
-                      : '失败'
+                      : t.status === 'unavailable' ? '作品待核实' : t.interrupted ? '已中断' : '失败'
             const badgeClass =
               t.status === 'completed'
                 ? 'badge-ok'
@@ -101,14 +119,28 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
                 <div className="task-head">
                   <div className="task-title-wrap">
                     <div className="task-title">
-                      {t.request.engine.toUpperCase()} · {t.request.mode} {t.request.dryRun ? '(预检)' : ''}
+                      {mediaTitle(t.request.mode, t.request.controlType) || (t.request.refinePrompt ? 'Krea2 → MOSS 精修' : `${t.request.engine.toUpperCase()} · ${t.request.mode}`)} {t.request.dryRun ? '(预检)' : ''}
                     </div>
                     <div className="task-prompt" title={t.request.prompt}>
                       {t.request.prompt || t.id}
                     </div>
+                    <small>{t.id}</small>
                   </div>
                   <div className="task-actions">
                     <span className={`badge ${badgeClass}`}>{statusLabel}</span>
+                    {t.status === 'failed' && (
+                      <button type="button" className="btn btn-sm" onClick={async () => {
+                        try {
+                          const retry = await api.retryTask(t.id)
+                          if (found) setFound(retry)
+                          onToast('已沿用原任务编号重试。')
+                        } catch (error) {
+                          onToast(String(error))
+                        }
+                      }}>
+                        重试{{ generate: '生成', refine: '精修', verify: '核验', save: '入库' }[t.step]}
+                      </button>
+                    )}
                     {(t.status === 'queued' || t.status === 'running') && (
                       <button type="button" className="btn btn-sm btn-danger" onClick={() => api.cancelTask(t.id)}>
                         取消
@@ -120,7 +152,7 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
                         className="btn btn-sm btn-ghost"
                         title="移除此条记录（不影响已保存的作品）"
                         style={{ padding: '2px 7px' }}
-                        onClick={() => api.removeTask(t.id)}
+                        onClick={async () => { await api.removeTask(t.id); setFound(null) }}
                       >
                         ×
                       </button>

@@ -129,6 +129,14 @@ export const App: React.FC = () => {
     document.addEventListener('visibilitychange', onVis)
 
     const es = new EventSource('/api/events')
+    let connected = false
+    es.addEventListener('connected', () => {
+      if (connected) {
+        void api.listTasks().then(setTasks).catch(() => {})
+        void api.listGallery().then(setGallery).catch(() => {})
+      }
+      connected = true
+    })
     es.addEventListener('download', (e) => {
       const dl = JSON.parse((e as MessageEvent).data) as DownloadState
       setInventory((prev) => {
@@ -239,6 +247,9 @@ export const App: React.FC = () => {
                     磁盘余 <strong>{resources.diskFreeGiB}</strong> GiB
                   </span>
                 )}
+                {resources.commitFreeGiB != null && (
+                  <span>可提交余量 <strong>{resources.commitFreeGiB}</strong> GiB</span>
+                )}
               </>
             ) : (
               <span>正在采样硬件资源...</span>
@@ -343,7 +354,7 @@ export const App: React.FC = () => {
               onReplay={(version) => {
                 setReplayVersion(version)
                 setTab('studio')
-                showToast(`已复现作品 ${version.id} 的完整创作配方！`)
+                showToast(version.replay === 'resolved' ? '已回填原作的实际配方。' : '缺少完整的生成记录，仅复用配置。')
               }}
               onRefresh={async () => setGallery(await api.listGallery())}
               onToast={showToast}

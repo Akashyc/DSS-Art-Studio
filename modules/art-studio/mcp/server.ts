@@ -4,12 +4,17 @@
  */
 import readline from 'node:readline'
 import { SERVER_HOST, SERVER_PORT } from '../config.js'
+import type { getFullAssetInventory } from '../execution/assets.js'
+import type { StudioTask } from '../execution/queue.js'
+import { artworkReferences } from '../execution/versions.js'
+import { REF_ROLES, TASK_MODES } from '../rules/media-modes.js'
+import { DRAWING_GUIDE, importReferences, planDrawing } from './drawing.js'
 
 const BASE_URL = process.env.DSS_ART_STUDIO_URL || `http://${SERVER_HOST}:${SERVER_PORT}`
 
 async function callStudio(path: string, method = 'GET', body?: unknown): Promise<unknown> {
   const res = await fetch(`${BASE_URL}${path}`, {
-    method,
+    method, redirect: 'error',
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined
   })
@@ -23,47 +28,43 @@ async function callStudio(path: string, method = 'GET', body?: unknown): Promise
 const TOOLS = [
   {
     name: 'art_capabilities',
-    description: '查询艺术工坊当前已就绪的引擎（Tela/Krea2/MOSS）、本地模型与 LoRA 清单、推荐搭配以及硬件显存档位。',
+    description: '查询已就绪的引擎、模型、各引擎 LoRA 文件名与触发词、推荐搭配和显存档位。点名风格或 LoRA 时先核对本地文件，不能只在提示词里写名称。',
     inputSchema: { type: 'object', properties: {} }
   },
   {
     name: 'art_generate',
     description:
-      '向艺术工坊单卡串行队列提交图像生成、局部改图、视频生成或 2x 超分任务。支持 Tela、Krea2、MOSS 与多 LoRA 权重。',
+      DRAWING_GUIDE + ' 其他模式需指定 mode。krea2-upscale 为 Anime 6B 4×，tela-seedvr2、tela-upscale 分别为 SeedVR2、RelayVSR 2×。krea2-control 提取控制图，tela-interpolate 为 RIFE 双倍帧率。tela-video-edit 编辑原片，tela-dub 配音或加字幕。',
     inputSchema: {
       type: 'object',
-      required: ['engine', 'mode', 'prompt'],
+      additionalProperties: false,
       properties: {
-        engine: { type: 'string', enum: ['tela', 'krea2', 'moss'], description: '使用的本地引擎' },
+        intent: { type: 'string', enum: ['recreate'], description: '以人设图复刻另一张图时必填。原图和角色必须是不同文件。' },
+        engine: { type: 'string', enum: ['tela', 'krea2', 'moss'], description: '通常省略，指定时须与模式和 LoRA 匹配。' },
         mode: {
           type: 'string',
-          enum: [
-            'tela-image',
-            'tela-video',
-            'tela-upscale',
-            'krea2-txt2img',
-            'krea2-ref',
-            'moss-txt2img',
-            'moss-img2img',
-            'moss-inpaint',
-            'moss-ref-edit'
-          ],
-          description: '创作模式'
+          enum: TASK_MODES,
+          description: '参考图逐张标明用途后可省略。单张角色、画风、姿势走 Krea2，复刻和多图组合走 MOSS。'
         },
-        prompt: { type: 'string', description: '创作提示词' },
+        prompt: { type: 'string', description: '超分、控制图提取和插帧可省略。H3 编辑用 <Video 1> 指原视频，<Picture 1> 指首张参考图。' },
         negativePrompt: { type: 'string', description: '负面提示词（可选）' },
         width: { type: 'number', description: '宽度（Tela 须为 32 倍数，Krea2/MOSS 须为 16 倍数）' },
         height: { type: 'number', description: '高度（Tela 须为 32 倍数，Krea2/MOSS 须为 16 倍数）' },
         steps: { type: 'number', description: '采样步数' },
+        cfg: { type: 'number', description: '提示词引导强度' },
+        denoise: { type: 'number', description: '图生图或局部重绘的重绘幅度' },
+        batchCount: { type: 'integer', minimum: 1, maximum: 8 },
+        referenceMaxEdge: { type: 'integer', description: 'MOSS 参考图解析长边，默认 1024。' },
         seed: { type: 'number', description: '随机种子（0 为随机）' },
-        frames: { type: 'number', description: '视频帧数（仅 tela-video，如 73≈3 秒）' },
+        frames: { type: 'number', description: 'H3 生成或编辑的帧数，如 73≈3 秒' },
         audioMode: { type: 'string', enum: ['off', 'sync', 'keep'], description: '视频音频模式' },
         diffusionFile: { type: 'string', description: '自定义底模文件名（可选）' },
         textEncoderFile: { type: 'string', description: '自定义文本编码器文件名（可选）' },
         vaeFile: { type: 'string', description: '自定义 VAE 文件名（可选）' },
+        mmprojFile: { type: 'string', description: 'Krea2 视觉投影文件名（可选）' },
         loras: {
           type: 'array',
-          description: '附加 LoRA 列表',
+          description: '点名的额外 LoRA 传文件名及强度。必需适配器自动补齐，无需手填。不得把 LoRA 名称写在提示词里代替挂载。',
           items: {
             type: 'object',
             required: ['file', 'strength'],
@@ -75,22 +76,46 @@ const TOOLS = [
         },
         firstFramePath: { type: 'string', description: '视频首帧路径（工坊 data/ 目录内）' },
         lastFramePath: { type: 'string', description: '视频尾帧路径（工坊 data/ 目录内）' },
-        canvasPath: { type: 'string', description: '图生图/蒙版重绘底图路径（工坊 data/ 目录内）' },
+        canvasPath: { type: 'string', description: '图生图、蒙版重绘或控制图提取的原图路径（工坊 data/ 目录内）' },
+        controlType: { type: 'string', enum: ['lineart', 'coarse', 'pose', 'depth'], description: 'krea2-control 必填。krea2-ref 选填，先从首张参考图提取，再加载同类控制 LoRA。' },
+        refinePrompt: { type: 'string', description: 'Krea2 单张出图后交给 MOSS 的精修指令，同时保存两版。' },
+        localRefine: { type: 'boolean', description: '仅 moss-inpaint，裁出涂抹区域精修后贴回，原图其余像素保持不变。' },
+        videoInputPath: { type: 'string', description: 'H3 视频编辑、RIFE 插帧的源视频路径，支持 MP4、MOV、WebM、MKV。' },
+        dubPath: { type: 'string', description: 'tela-dub 工坊 inputs 已导入的 PCM16 WAV。' },
+        subtitlePath: { type: 'string', description: 'tela-dub 工坊 inputs 已导入的 UTF-8 SRT 字幕。' },
         maskPath: { type: 'string', description: '重绘蒙版路径（工坊 data/ 目录内）' },
-        upscaleInputPath: { type: 'string', description: '超分输入图片或视频路径（工坊 data/ 目录内）' },
-        refPaths: { type: 'array', items: { type: 'string' }, description: '参考图路径列表（工坊 data/ 目录内）' },
-        dryRun: { type: 'boolean', description: '为 true 时仅执行参数预检，不实际渲染' }
+        upscaleInputPath: { type: 'string', description: '超分必填，工坊 data/ 内原图的绝对路径。仅 Tela 支持视频。' },
+        sourceVersionId: { type: 'string', description: '从作品库承接时填写原版作品 ID' },
+        refPaths: { type: 'array', maxItems: 4, items: { type: 'string' }, description: '按用户给图顺序逐张传入绝对路径。工坊 data/ 内直接使用，本机其他位置仅导入用户明确指定且标明用途的图片。不可遗漏人设图。' },
+        refRoles: { type: 'array', maxItems: 4, items: { type: 'string', enum: REF_ROLES }, description: '先列全所有应使用的图，再逐张传路径。人设图选角色，原图构图选通用，仅借动作选姿势。' },
+        refPins: { type: 'array', items: { type: ['integer', 'null'] }, description: 'H3 中间关键帧，从 0 计数，null 表示仅作参考。' },
+        editStartFrame: { type: 'integer', minimum: 0, description: '视频编辑，按 24 fps 定位，填入后只替换该片段，保留首尾。' },
+        extendPath: { type: 'string', description: 'H3 续写原片，取结尾 5 帧作为新片起点。' },
+        shots: { type: 'array', items: { type: 'object', required: ['prompt', 'frames'], properties: {
+          prompt: { type: 'string' }, frames: { type: 'integer' }, chain: { type: 'boolean' }
+        } }, description: 'H3 分镜，第二镜起默认承接上镜尾帧。' },
+        maskRegions: { type: 'array', items: { type: 'object', required: ['name', 'maskPath', 'prompt'], properties: {
+          name: { type: 'string' }, maskPath: { type: 'string' }, prompt: { type: 'string' }
+        } }, description: '保存选区及各自的指令，只执行当前 maskPath。' },
+        dryRun: { type: 'boolean', description: '仅预检，不渲染。工坊外的指定图片仍会导入本机 inputs，可复用回执里的路径。' }
       }
     }
   },
   {
     name: 'art_task_status',
-    description: '查询艺术工坊任务队列状态、运行日志与已完成作品路径。',
+    description: '按 taskId 查状态与成品路径。向用户逐项回报 materials 中实际采用的图片、用途与 LoRA 强度，预检或排队不能当成已生成。',
     inputSchema: {
       type: 'object',
       properties: {
         taskId: { type: 'string', description: '指定任务 ID；留空返回最近任务列表' }
       }
+    }
+  },
+  {
+    name: 'art_retry_task',
+    description: '先用 art_task_status 核实任务和原稿。仅在明确要求重试时沿原编号恢复失败步骤，不重复已完成的生成。',
+    inputSchema: {
+      type: 'object', required: ['taskId'], properties: { taskId: { type: 'string', description: '失败或中断的原任务编号' } }
     }
   },
   {
@@ -115,24 +140,56 @@ function writeRpc(msg: Record<string, unknown>) {
   process.stdout.write(`${JSON.stringify(msg)}\n`)
 }
 
+function taskReport(task: StudioTask) {
+  const versions = [task.version, ...(task.extraVersions || [])].filter((v) => v !== undefined)
+  const materials = versions.length ? {
+    phase: '已入库',
+    versions: versions.map((v) => ({
+      id: v.id, mode: v.mode, references: v.references, sourceNames: v.params.refSourceNames, loras: v.params.loras
+    }))
+  } : {
+    phase: task.request.dryRun ? '预检参数，未生成' : '提交参数，尚无成品',
+    mode: task.request.mode, references: artworkReferences(task.request), loras: task.request.loras || [],
+    sourceNames: task.request.refSourceNames
+  }
+  return { materials, ...task }
+}
+
 async function handleToolCall(name: string, args: Record<string, unknown>) {
   if (name === 'art_capabilities') {
-    const [assets, hw, res] = await Promise.all([
-      callStudio('/api/assets'),
+    const [inventory, hw, res] = await Promise.all([
+      callStudio('/api/assets') as Promise<Awaited<ReturnType<typeof getFullAssetInventory>>>,
       callStudio('/api/hardware'),
       callStudio('/api/resources')
     ])
-    return { assets, hardware: hw, resources: res }
+    const { catalog, presets, localModels } = inventory
+    const assets = {
+      presets,
+      catalog: catalog.map(({ entry: { id, engine, kind, name }, installed }) => ({ entry: { id, engine, kind, name }, installed })),
+      localModels: Object.fromEntries(Object.entries(localModels).map(([engine, groups]) => [
+        engine, Object.fromEntries(Object.entries(groups).map(([kind, files]: [string, typeof groups.loras]) => [
+          kind, files.map(({ filename, displayName, category, triggerWords }) => ({ filename, displayName, category, triggerWords }))
+        ]))
+      ]))
+    }
+    return { guide: DRAWING_GUIDE, assets, hardware: hw, resources: res }
   }
   if (name === 'art_generate') {
-    return await callStudio('/api/tasks', 'POST', args)
+    const fields = TOOLS.find((tool) => tool.name === name)!.inputSchema.properties
+    const unknown = Object.keys(args).filter((key) => !Object.hasOwn(fields, key))
+    if (unknown.length) throw new Error('工坊无法使用这些参数：' + unknown.join('、') + '。参考图请用 refPaths 和 refRoles，LoRA 请用 loras。')
+    const plan = planDrawing(args)
+    const request = await importReferences(plan, BASE_URL)
+    const task = await callStudio('/api/tasks', 'POST', request) as StudioTask
+    return taskReport(task)
   }
   if (name === 'art_task_status') {
-    const tasks = (await callStudio('/api/tasks')) as Array<{ id: string }>
-    if (args.taskId) {
-      return tasks.find((t) => t.id === args.taskId) ?? { error: `未找到任务 ${args.taskId}` }
-    }
-    return tasks.slice(0, 10)
+    if (args.taskId) return taskReport(await callStudio('/api/tasks/' + encodeURIComponent(String(args.taskId))) as StudioTask)
+    const tasks = await callStudio('/api/tasks') as StudioTask[]
+    return tasks.slice(0, 10).map((task) => taskReport(task))
+  }
+  if (name === 'art_retry_task') {
+    return taskReport(await callStudio(`/api/tasks/${encodeURIComponent(String(args.taskId || ''))}/retry`, 'POST') as StudioTask)
   }
   if (name === 'art_list_gallery') {
     return await callStudio('/api/gallery')
@@ -165,6 +222,7 @@ rl.on('line', async (line) => {
         result: {
           protocolVersion: '2024-11-05',
           capabilities: { tools: {} },
+          instructions: DRAWING_GUIDE,
           serverInfo: { name: 'dss-art-studio', version: '0.1.0-demo' }
         }
       })

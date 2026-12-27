@@ -13,9 +13,13 @@ export interface EngineRunContext {
 
 export interface EngineRunResult {
   outputPath: string
+  /** 引擎实际采用的参数，覆盖用户请求中的默认值和自动选择项。 */
+  applied?: Partial<GenerationRequest>
+  models?: string[]
   /** 批量出图（batchCount > 1）时除主图外的其余成品路径 */
   extraOutputPaths?: string[]
   mediaType: 'image' | 'video'
+  imageSize?: { width: number; height: number }
   commandPreview: string
   dryRunOnly?: boolean
   stdoutSummary?: string

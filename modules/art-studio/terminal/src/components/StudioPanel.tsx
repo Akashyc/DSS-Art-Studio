@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
+import { CONTROL_LABELS, REF_ROLES, type ReferenceRole, MEDIA_TOOLS, controlConflict, h3FrameCount, isMediaTool, isMossEditLora, mossEditFile, withMossEdit, type ControlType } from '../../../rules/media-modes'
 import type {
   ArtworkVersion,
   AssetInventoryResponse,
@@ -9,7 +10,7 @@ import type {
   StudioTask,
   TaskMode
 } from '../types'
-import { MaskCanvas } from './MaskCanvas'
+import { MaskCanvas, type MaskRegion } from './MaskCanvas'
 import type { LightboxImage } from './ImageLightbox'
 import type { UseLoraPayload } from './LoraCenterPanel'
 import { LoraPickerModal } from './LoraPickerModal'
@@ -23,6 +24,7 @@ export interface ChainedInput {
   previewUrl: string
   sourceVersionId: string
   promptHint?: string
+  extend?: boolean
 }
 
 interface StudioPanelProps {
@@ -47,19 +49,25 @@ interface StudioPanelProps {
 const ENGINE_META: Record<EngineId, { title: string; subtitle: string; modes: Array<{ id: TaskMode; label: string }> }> = {
   tela: {
     title: 'Tela · MiniMax-H3',
-    subtitle: '单帧生图 · 视频生成 · RelayVSR 2x 超分',
+    subtitle: '单帧生图 · 视频生成与编辑 · 超分 · 插帧',
     modes: [
       { id: 'tela-image', label: 'H3 单帧生图' },
       { id: 'tela-video', label: 'H3 视频生成' },
-      { id: 'tela-upscale', label: 'RelayVSR 2x 超分' }
+      { id: 'tela-video-edit', label: '视频编辑' },
+      { id: 'tela-dub', label: '配音字幕' },
+      { id: 'tela-upscale', label: 'RelayVSR 2×' },
+      { id: 'tela-seedvr2', label: 'SeedVR2 2×' },
+      { id: 'tela-interpolate', label: 'RIFE 插帧' }
     ]
   },
   krea2: {
     title: 'Krea2 · sd.cpp',
-    subtitle: '文生图 · 原画立绘 · 画风/人物参考',
+    subtitle: '文生图 · 参考图 · 控制图 · 动漫超分',
     modes: [
       { id: 'krea2-txt2img', label: '文生图' },
-      { id: 'krea2-ref', label: '画风 / 人物参考' }
+      { id: 'krea2-ref', label: '画风 / 人物参考' },
+      { id: 'krea2-control', label: '提取控制图' },
+      { id: 'krea2-upscale', label: '动漫 4× 超分' }
     ]
   },
   moss: {
@@ -73,6 +81,10 @@ const ENGINE_META: Record<EngineId, { title: string; subtitle: string; modes: Ar
     ]
   }
 }
+
+// 编辑适配器由模式临时挂载，不写回可调权重或带到其他模式。
+const manualLoras = (mode: TaskMode, items: StudioRecipe['loras']) =>
+  mode === 'moss-ref-edit' ? items.filter((item) => !isMossEditLora(item.file)) : items
 
 export const StudioPanel: React.FC<StudioPanelProps> = ({
   inventory,
@@ -94,13 +106,33 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
 }) => {
   const [engine, setEngine] = useState<EngineId>('tela')
   const [mode, setMode] = useState<TaskMode>('tela-image')
+  const media = isMediaTool(mode) ? MEDIA_TOOLS[mode] : null
+  const videoEdit = mode === 'tela-video-edit'
+  const videoOnly = videoEdit || mode === 'tela-interpolate' || mode === 'tela-dub'
+  const [dub, setDub] = useState<{ dubPath?: string; subtitlePath?: string }>({})
+  const videoMode = videoEdit || mode === 'tela-video'
+  const supportsRef = mode === 'krea2-ref' || mode === 'moss-ref-edit' || mode === 'tela-image' || videoMode
+  const [control, setControl] = useState<ControlType>('lineart')
+  const [autoControl, setAutoControl] = useState<ControlType | ''>('')
+  const [refinePrompt, setRefinePrompt] = useState('')
+  const [refining, setRefining] = useState(false)
+  const [localRefine, setLocalRefine] = useState(false)
+  const chainRefine = engine === 'krea2' && !media && refining
+  const controlChoice = mode === 'krea2-control' ? control : mode === 'krea2-ref' ? autoControl : ''
+  const extractor = controlChoice ? 'control-' + (controlChoice === 'coarse' ? 'lineart' : controlChoice) : media?.asset
+  const assetId = mode === 'krea2-ref' && controlChoice && inventory?.catalog.some((c) => c.entry.id === extractor && c.installed)
+    ? 'guide-' + controlChoice : extractor
+  const toolModel = inventory?.catalog.find((c) => c.entry.id === assetId)
+  const oldService = inventory && ((assetId && !toolModel) ||
+    ((videoEdit || chainRefine || (mode === 'moss-inpaint' && localRefine)) && !inventory.catalog.some((c) => c.entry.id === 'tela-seedvr2')))
+  const basicRecipe = !media && !videoEdit && !chainRefine && !controlChoice && !(mode === 'moss-inpaint' && localRefine)
   const [pairingMode, setPairingMode] = useState<'recommended' | 'custom'>('recommended')
   const [selectedPresetId, setSelectedPresetId] = useState<string>('')
 
   const [diffusionFile, setDiffusionFile] = useState('')
   const [textEncoderFile, setTextEncoderFile] = useState('')
   const [vaeFile, setVaeFile] = useState('')
-  const [loras, setLoras] = useState<Array<{ file: string; strength: number; enabled?: boolean }>>([])
+  const [loras, setLoras] = useState<StudioRecipe['loras']>([])
   const [loraPickerOpen, setLoraPickerOpen] = useState(false)
   const [loraPickerTargetIdx, setLoraPickerTargetIdx] = useState<number | null>(null)
   const [showBatch, setShowBatch] = useState(false)
@@ -124,13 +156,40 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   const [frames, setFrames] = useState(73)
   const [denoise, setDenoise] = useState(0.75)
   const [audioMode, setAudioMode] = useState<'off' | 'sync' | 'keep'>('off')
+  const [keepAudio, setKeepAudio] = useState(true)
 
   const [canvasInput, setCanvasInput] = useState<{ path: string; url: string } | null>(null)
-  const [maskPath, setMaskPath] = useState<string>('')
+  const [maskPath, setMaskPath] = useState('')
+  const [regions, setRegions] = useState<MaskRegion[]>([])
+  const [maskDirty, setMaskDirty] = useState(true)
+  const [canvasRevision, setCanvasRevision] = useState(0)
+  const maskBlocked = mode === 'moss-inpaint' && (maskDirty || !canvasInput || !maskPath)
+  const loadCanvas = (image: typeof canvasInput, mask = '', saved: MaskRegion[] = []) => {
+    setCanvasInput(image)
+    setMaskDirty(true)
+    setCanvasRevision((value) => value + 1)
+    setMaskPath(mask)
+    setRegions(saved.length ? saved : mask ? [{ name: '选区 1', maskPath: mask, prompt: '' }] : [])
+  }
+  const [editStart, setEditStart] = useState<number | undefined>()
+  const [extension, setExtension] = useState<{ path: string; url: string } | null>(null)
+  const [shots, setShots] = useState<Array<{ prompt: string; frames: number; chain?: boolean }>>([])
+  const sourceVideo = useRef<HTMLVideoElement>(null)
+  const [loopEdit, setLoopEdit] = useState(false)
   const [firstFrame, setFirstFrame] = useState<{ path: string; url: string } | null>(null)
   const [lastFrame, setLastFrame] = useState<{ path: string; url: string } | null>(null)
-  const [upscaleInput, setUpscaleInput] = useState<{ path: string; url: string } | null>(null)
-  const [refInputs, setRefInputs] = useState<Array<{ path: string; url: string }>>([])
+  const [selectedInput, setToolInput] = useState<{ path: string; url: string; sourceVersionId?: string; seed?: number } | null>(null)
+  const [upscaleSize, setUpscaleSize] = useState('')
+  const [uploadingOriginal, setUploadingOriginal] = useState(false)
+  const uploadActive = useRef(false)
+  const editRevision = useRef(0)
+  useEffect(() => { editRevision.current++ }, [mode, replayVersion, chainedInput])
+  const originalPicker = useRef<HTMLInputElement>(null)
+  const [refInputs, setRefInputs] = useState<Array<{ path: string; url: string; role?: ReferenceRole; pin?: number | null }>>([])
+  const updateRef = (index: number, patch: Partial<typeof refInputs[number]>) =>
+    setRefInputs((prev) => prev.map((item, i) => i === index ? { ...item, ...patch } : item))
+  const [uploadingRefs, setUploadingRefs] = useState(false)
+  const maxRefs = mode === 'krea2-ref' ? 2 : 4
   const [sourceVersionId, setSourceVersionId] = useState<string | undefined>(undefined)
 
   const [submitting, setSubmitting] = useState(false)
@@ -138,6 +197,8 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   const [activeOnlyQueue, setActiveOnlyQueue] = useState(false)
   const [nowMs, setNowMs] = useState(() => Date.now())
   const skipNextEngineResetRef = useRef(false)
+  const keepReplaySize = useRef(false)
+  const replayProjection = useRef<{ encoder: string; file: string } | null>(null)
 
   const hasRunningTask = tasks.some((t) => t.status === 'running')
   useEffect(() => {
@@ -186,10 +247,26 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   }
 
   const enginePresets = useMemo(
-    () => (inventory?.presets || []).filter((p) => p.engine === engine),
-    [inventory, engine]
+    () => (inventory?.presets || []).filter((p) => p.engine === engine &&
+      (p.id === 'tela-h3-edit-8step') === (engine === 'tela' && videoEdit)),
+    [inventory, engine, videoEdit]
   )
   const localModels = inventory?.localModels[engine]
+  const mossRefEdit = engine === 'moss' && mode === 'moss-ref-edit'
+  const { editFile, selectableLoras } = useMemo(() => {
+    const files = localModels?.loras || []
+    return mossRefEdit
+      ? { editFile: mossEditFile(files), selectableLoras: files.filter((f) => !isMossEditLora(f.filename)) }
+      : { editFile: undefined, selectableLoras: files }
+  }, [mossRefEdit, localModels])
+  const editBlocked = mossRefEdit && !editFile
+  const editHint = !inventory ? '正在检查本地编辑适配器…'
+    : selectableLoras.length < (localModels?.loras.length || 0)
+      ? 'MOSS 编辑适配器重名或文件为空。请在「引擎与模型 → MOSS」核对官方版本并重新扫描。'
+      : '缺少编辑适配器，请在「引擎与模型 → MOSS」安装 MOSS-Image 编辑适配器 LoRA。'
+  const conflict = mode === 'krea2-ref' && controlConflict(autoControl, refInputs[0]?.role)
+  const submitDisabled = submitting || uploadingOriginal || uploadingRefs || maskBlocked || editBlocked || !!conflict
+  const enabledLoras = loras.filter((l) => l.file && l.enabled !== false).map(({ file, strength }) => ({ file, strength }))
 
   // Sync defaults when user manually switches engine
   useEffect(() => {
@@ -209,7 +286,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
       setVaeFile(preset.vaeFile || '')
       setSteps(preset.defaultSteps)
       setCfg(preset.defaultCfg)
-      setLoras(preset.defaultLoras || [])
+      setLoras(manualLoras(mode, preset.defaultLoras || []))
     }
     if (hardware) {
       if (engine === 'tela') {
@@ -224,11 +301,15 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
         setHeight(hardware.moss.defaultHeight)
       }
     }
-  }, [engine, enginePresets.length])
+  }, [engine, enginePresets.length, videoEdit])
 
   // Update recommended video size when switching to tela-video
   useEffect(() => {
-    if (mode === 'tela-video' && hardware) {
+    if (keepReplaySize.current) {
+      keepReplaySize.current = false
+      return
+    }
+    if (videoMode && hardware) {
       setWidth(hardware.tela.defaultVideoWidth)
       setHeight(hardware.tela.defaultVideoHeight)
     } else if (mode === 'tela-image' && hardware) {
@@ -240,18 +321,27 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   // Receive chained version from Gallery
   useEffect(() => {
     if (!chainedInput) return
-    if (chainedInput.engine !== engine) skipNextEngineResetRef.current = true
+    const tool = isMediaTool(chainedInput.mode) || chainedInput.mode === 'tela-video-edit'
     setEngine(chainedInput.engine)
     setMode(chainedInput.mode)
-    setSourceVersionId(chainedInput.sourceVersionId)
+    if (chainedInput.mode === 'moss-ref-edit') setLoras((prev) => manualLoras(chainedInput.mode, prev))
+    setSourceVersionId(tool ? undefined : chainedInput.sourceVersionId)
+    setEditStart(undefined)
+    setDub({})
+    setLoopEdit(false)
+    if (chainedInput.mode === 'tela-video-edit') { setRefInputs([]); setPrompt(''); setKeepAudio(true) }
     if (chainedInput.promptHint) setPrompt(chainedInput.promptHint)
     if (chainedInput.mode === 'moss-inpaint' || chainedInput.mode === 'moss-img2img') {
-      setCanvasInput({ path: chainedInput.filePath, url: chainedInput.previewUrl })
-      setMaskPath('')
+      loadCanvas({ path: chainedInput.filePath, url: chainedInput.previewUrl })
     } else if (chainedInput.mode === 'tela-video') {
-      setFirstFrame({ path: chainedInput.filePath, url: chainedInput.previewUrl })
-    } else if (chainedInput.mode === 'tela-upscale') {
-      setUpscaleInput({ path: chainedInput.filePath, url: chainedInput.previewUrl })
+      setShots([])
+      const input = { path: chainedInput.filePath, url: chainedInput.previewUrl }
+      setExtension(chainedInput.extend ? input : null)
+      setLastFrame(null)
+      setRefInputs([])
+      setFirstFrame(chainedInput.extend ? null : input)
+    } else if (tool) {
+      setToolInput({ path: chainedInput.filePath, url: chainedInput.previewUrl, sourceVersionId: chainedInput.sourceVersionId })
     }
     onConsumeChained()
   }, [chainedInput])
@@ -259,6 +349,10 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   // Receive LoRA picked from LoRA Center
   useEffect(() => {
     if (!pendingLora) return
+    if (mossRefEdit && pendingLora.engine === 'moss' && isMossEditLora(pendingLora.file)) {
+      onConsumeLora()
+      return
+    }
     if (pendingLora.engine !== engine) skipNextEngineResetRef.current = true
     setEngine(pendingLora.engine)
     setLoras((prev) => {
@@ -293,7 +387,32 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   useEffect(() => {
     if (!replayVersion) return
     const p = replayVersion.params as Record<string, unknown>
-    if (replayVersion.engine !== engine) skipNextEngineResetRef.current = true
+    replayProjection.current = typeof p.mmprojFile === 'string' && typeof p.textEncoderFile === 'string'
+      ? { encoder: p.textEncoderFile, file: p.mmprojFile } : null
+    setRefining(Boolean(p.refinePrompt))
+    setRefinePrompt(String(p.refinePrompt || ''))
+    setLocalRefine(Boolean(p.localRefine))
+    setAutoControl(replayVersion.mode === 'krea2-ref' ? (p.controlType as ControlType) || '' : '')
+    const tool = isMediaTool(replayVersion.mode) || replayVersion.mode === 'tela-video-edit'
+    setSourceVersionId(tool ? undefined : replayVersion.sourceVersionId)
+    if (tool) {
+      setEngine(replayVersion.engine)
+      setMode(replayVersion.mode)
+      const path = String(p.upscaleInputPath || p.videoInputPath || p.canvasPath || '')
+      if (p.controlType) setControl(p.controlType as ControlType)
+      const source = replayVersion.sourceVersionId
+      const url = source ? `/files/outputs/${source}/${path.split(/[\\/]/).pop()}` : pathToPreviewUrl(path)
+      setToolInput(path ? { path, url, sourceVersionId: source, seed: typeof p.seed === 'number' ? p.seed : undefined } : null)
+      setDub({ dubPath: typeof p.dubPath === 'string' ? p.dubPath : undefined,
+        subtitlePath: typeof p.subtitlePath === 'string' ? p.subtitlePath : undefined })
+      if (replayVersion.mode !== 'tela-video-edit') {
+        onConsumeReplay()
+        return
+      }
+      setKeepAudio(p.audioMode !== 'off')
+    }
+    if (replayVersion.engine !== engine || videoEdit !== (replayVersion.mode === 'tela-video-edit')) skipNextEngineResetRef.current = true
+    keepReplaySize.current = replayVersion.mode !== mode && typeof p.width === 'number' && typeof p.height === 'number'
     setEngine(replayVersion.engine)
     setMode(replayVersion.mode)
     setPrompt(replayVersion.prompt || String(p.prompt || ''))
@@ -307,17 +426,24 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     if (typeof p.height === 'number') setHeight(p.height)
     if (typeof p.steps === 'number') setSteps(p.steps)
     if (typeof p.cfg === 'number') setCfg(p.cfg)
-    // Recover actual used seed from engineCommand when original request seed was 0 (random)
+    // 旧版只有命令预览，无法保证识别原生批次的每张种子。
     let resolvedSeed = typeof p.seed === 'number' ? p.seed : 0
-    if (!resolvedSeed && replayVersion.engineCommand) {
-      const m = /(?:--seed|-s)\s+(\d+)/.exec(replayVersion.engineCommand)
+    if (!replayVersion.replay && !resolvedSeed && replayVersion.engineCommand) {
+      const m = /(?:--seed\s+|-s\s+|\bseed=)(\d+)/.exec(replayVersion.engineCommand)
       if (m) resolvedSeed = Number(m[1]) || 0
     }
     setSeed(resolvedSeed)
+    setBatchCount(1)
+    setAudioMode(p.audioMode === 'sync' ? 'sync' : 'off')
+    setEditStart(typeof p.editStartFrame === 'number' ? p.editStartFrame : undefined)
+    setLoopEdit(false)
+    setExtension(typeof p.extendPath === 'string' ? { path: p.extendPath, url: pathToPreviewUrl(p.extendPath) } : null)
+    setShots(Array.isArray(p.shots) ? p.shots : [])
     if (typeof p.frames === 'number') setFrames(p.frames)
     if (typeof p.denoise === 'number') setDenoise(p.denoise)
     if (typeof p.referenceMaxEdge === 'number') setReferenceMaxEdge(p.referenceMaxEdge)
-    const targetEnginePresets = (inventory?.presets || []).filter((pr) => pr.engine === replayVersion.engine)
+    const targetEnginePresets = (inventory?.presets || []).filter((pr) =>
+      pr.engine === replayVersion.engine && (pr.id === 'tela-h3-edit-8step') === (replayVersion.mode === 'tela-video-edit'))
     const matchedPreset =
       (typeof p.presetId === 'string' && p.presetId !== 'custom'
         ? targetEnginePresets.find((pr) => pr.id === p.presetId)
@@ -331,17 +457,15 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
       setRefInputs(
         (p.refPaths as unknown[])
           .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
-          .map((rp) => ({ path: rp, url: pathToPreviewUrl(rp) }))
+          .map((rp, i) => ({ path: rp, url: pathToPreviewUrl(rp),
+            role: Array.isArray(p.refRoles) ? p.refRoles[i] : undefined,
+            pin: Array.isArray(p.refPins) ? p.refPins[i] : undefined }))
       )
     } else {
       setRefInputs([])
     }
-    if (typeof p.canvasPath === 'string' && p.canvasPath) {
-      setCanvasInput({ path: p.canvasPath, url: pathToPreviewUrl(p.canvasPath) })
-    } else {
-      setCanvasInput(null)
-    }
-    setMaskPath(typeof p.maskPath === 'string' ? p.maskPath : '')
+    loadCanvas(typeof p.canvasPath === 'string' && p.canvasPath ? { path: p.canvasPath, url: pathToPreviewUrl(p.canvasPath) } : null,
+      typeof p.maskPath === 'string' ? p.maskPath : '', Array.isArray(p.maskRegions) ? p.maskRegions : [])
     if (typeof p.firstFramePath === 'string' && p.firstFramePath) {
       setFirstFrame({ path: p.firstFramePath, url: pathToPreviewUrl(p.firstFramePath) })
     } else {
@@ -352,22 +476,8 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     } else {
       setLastFrame(null)
     }
-    if (typeof p.upscaleInputPath === 'string' && p.upscaleInputPath) {
-      setUpscaleInput({ path: p.upscaleInputPath, url: pathToPreviewUrl(p.upscaleInputPath) })
-    } else {
-      setUpscaleInput(null)
-    }
-    if (Array.isArray(p.loras)) {
-      setLoras(
-        (p.loras as Array<{ file: string; strength: number }>).map((l) => ({
-          file: l.file,
-          strength: l.strength,
-          enabled: true
-        }))
-      )
-    } else {
-      setLoras([])
-    }
+    setLoras(manualLoras(replayVersion.mode, Array.isArray(p.loras) ? p.loras : matchedPreset?.defaultLoras || [])
+      .map(({ file, strength, enabled }) => ({ file, strength, enabled: enabled !== false })))
     const isRecommended = Boolean((p.presetId && p.presetId !== 'custom') || (!p.diffusionFile && matchedPreset))
     setPairingMode(isRecommended ? 'recommended' : 'custom')
     if (matchedPreset) setSelectedPresetId(matchedPreset.id)
@@ -409,11 +519,11 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     setCfg(r.cfg)
     if (r.frames) setFrames(r.frames)
     if (r.denoise) setDenoise(r.denoise)
-    if (r.audioMode) setAudioMode(r.audioMode)
+    setAudioMode(r.audioMode === 'sync' ? 'sync' : 'off')
     if (r.diffusionFile) setDiffusionFile(r.diffusionFile)
     if (r.textEncoderFile) setTextEncoderFile(r.textEncoderFile)
     if (r.vaeFile) setVaeFile(r.vaeFile)
-    setLoras((r.loras || []).map((l) => ({ file: l.file, strength: l.strength, enabled: l.enabled !== false })))
+    setLoras(manualLoras(r.mode, r.loras || []).map((l) => ({ file: l.file, strength: l.strength, enabled: l.enabled !== false })))
     if (r.promptTemplate) setPrompt(r.promptTemplate)
     setPairingMode(r.presetId && r.presetId !== 'custom' ? 'recommended' : 'custom')
     onToast(`已载入配方：${r.name}`)
@@ -458,7 +568,57 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     URL.revokeObjectURL(url)
   }
 
+  const taskFields = (dryRun: boolean, weights = enabledLoras): Record<string, unknown> => media ? {
+    engine, mode, prompt: '', sourceVersionId: parentId, dryRun,
+    seed: mode === 'tela-seedvr2' ? toolInput?.seed : undefined,
+    ...(mode === 'tela-dub' ? dub : {}),
+    ...(mode === 'krea2-control' ? { canvasPath: toolInput?.path, controlType: control } :
+      videoOnly ? { videoInputPath: toolInput?.path } : { upscaleInputPath: toolInput?.path })
+  } : {
+    engine,
+    mode,
+    prompt,
+    negativePrompt,
+    width,
+    height,
+    steps,
+    cfg,
+    seed,
+    batchCount: videoMode || chainRefine ? 1 : batchCount,
+    controlType: controlChoice || undefined,
+    refinePrompt: chainRefine ? refinePrompt.trim() : undefined,
+    localRefine: mode === 'moss-inpaint' && localRefine,
+    editStartFrame: videoEdit ? editStart : undefined,
+    extendPath: mode === 'tela-video' ? extension?.path : undefined,
+    shots: mode === 'tela-video' && shots.length ? shots : undefined,
+    videoInputPath: videoEdit ? toolInput?.path : undefined,
+    referenceMaxEdge: mode === 'moss-ref-edit' ? referenceMaxEdge : undefined,
+    mmprojFile: mode === 'krea2-ref' && replayProjection.current?.encoder === textEncoderFile ? replayProjection.current.file : undefined,
+    frames,
+    denoise,
+    audioMode: videoEdit ? (keepAudio ? 'keep' : 'off') : audioMode,
+    presetId: pairingMode === 'recommended' ? selectedPresetId : 'custom',
+    diffusionFile: diffusionFile || undefined,
+    textEncoderFile: textEncoderFile || undefined,
+    vaeFile: vaeFile || undefined,
+    loras: editFile ? withMossEdit(weights, editFile) : weights,
+    canvasPath: mode === 'moss-inpaint' || mode === 'moss-img2img' ? canvasInput?.path : undefined,
+    maskRegions: mode === 'moss-inpaint' ? regions : undefined,
+    maskPath: mode === 'moss-inpaint' ? maskPath || undefined : undefined,
+    firstFramePath: mode === 'tela-video' ? firstFrame?.path : undefined,
+    lastFramePath: mode === 'tela-video' ? lastFrame?.path : undefined,
+    refPaths: supportsRef ? refInputs.map((r) => r.path) : [],
+    refRoles: supportsRef ? refInputs.map((r) => r.role || '通用') : undefined,
+    refPins: mode === 'tela-video' && refInputs.some((r) => r.pin != null) ? refInputs.map((r) => r.pin ?? null) : undefined,
+    sourceVersionId: parentId,
+    dryRun
+  }
+
   const handleBatchSubmit = async () => {
+    if (conflict) return onToast(conflict)
+    if (editBlocked) return onToast(editHint)
+    if (maskBlocked) return onToast('请先保存当前选区，确认蒙版加载成功。')
+    if (uploadActive.current || uploadingRefs || uploadingOriginal || submitting) return
     const vals = batchValues
       .split(/[,，\s]+/)
       .map((s) => Number(s.trim()))
@@ -468,43 +628,19 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
       onToast('请输入至少 2 个对照数值（用逗号分隔，例如 0.4, 0.75, 1.1）')
       return
     }
-    const fixedSeed = seed > 0 ? seed : Math.floor(Math.random() * 2147483647)
+    if (batchType === 'lora-strength' && enabledLoras.length === 0) {
+      return onToast(mossRefEdit ? '编辑适配器固定为 1.0，请添加其他 LoRA 再做强度对照。' : '请先添加并启用至少 1 个 LoRA 再做强度对照批测。')
+    }
+    const fixedSeed = seed > 0 ? seed : 1 + Math.floor(Math.random() * 2147483646)
     setSeed(fixedSeed)
     setSubmitting(true)
     try {
-      const activeLoras = loras.filter((l) => l.file && l.enabled !== false)
-      if (batchType === 'lora-strength' && activeLoras.length === 0) {
-        onToast('请先添加并启用至少 1 个 LoRA 再做强度对照批测。')
-        return
-      }
       for (const v of vals) {
-        const nextLoras =
-          batchType === 'lora-strength'
-            ? activeLoras.map((l, idx) => (idx === 0 ? { file: l.file, strength: v } : { file: l.file, strength: l.strength }))
-            : activeLoras.map((l) => ({ file: l.file, strength: l.strength }))
+        const nextLoras = batchType === 'lora-strength'
+          ? enabledLoras.map((l, idx) => idx === 0 ? { ...l, strength: v } : l) : enabledLoras
         await api.submitTask({
-          engine,
-          mode,
-          prompt,
-          negativePrompt,
-          width,
-          height,
-          steps: batchType === 'steps' ? Math.max(1, Math.round(v)) : steps,
-          cfg,
-          seed: fixedSeed,
-          frames,
-          denoise,
-          audioMode,
-          presetId: pairingMode === 'recommended' ? selectedPresetId : 'custom',
-          diffusionFile: diffusionFile || undefined,
-          textEncoderFile: textEncoderFile || undefined,
-          vaeFile: vaeFile || undefined,
-          loras: nextLoras,
-          canvasPath: canvasInput?.path,
-          maskPath: maskPath || undefined,
-          firstFramePath: firstFrame?.path,
-          lastFramePath: lastFrame?.path,
-          refPaths: refInputs.map((r) => r.path)
+          ...taskFields(false, nextLoras), batchCount: 1, seed: fixedSeed,
+          steps: batchType === 'steps' ? Math.max(1, Math.round(v)) : steps
         })
       }
       onToast(`已锁定种子 ${fixedSeed}，提交 ${vals.length} 个对照任务到单卡队列！`)
@@ -526,7 +662,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     setVaeFile(p.vaeFile || '')
     setSteps(p.defaultSteps)
     setCfg(p.defaultCfg)
-    setLoras(p.defaultLoras || [])
+    setLoras(manualLoras(mode, p.defaultLoras || []))
   }
 
   const fileToCompressedDataUrl = (file: File): Promise<string> =>
@@ -591,14 +727,24 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
 
   const handleFileUpload = async (
     rawFile: File,
-    onDone: (uploaded: { path: string; url: string }) => void
+    onDone: (uploaded: { path: string; url: string }) => void,
+    onFailure = onToast
   ) => {
+    if (uploadActive.current) return onFailure('请等待当前素材上传完成。')
+    const revision = editRevision.current
+    uploadActive.current = true
+    setUploadingOriginal(true)
     try {
-      if (rawFile.size > 50 * 1024 * 1024) {
-        onToast('单张图片超过 50 MB 上限，请先压缩或裁剪后再上传。')
+      const isVideo = /\.(mp4|webm|mov|mkv)$/i.test(rawFile.name)
+      const sidecar = /\.(wav|srt)$/i.test(rawFile.name)
+      if ((sidecar || isVideo) && (videoMode || videoOnly || (media && engine === 'tela')) && rawFile.size > 100 * 1024 * 1024) return onFailure('单个素材不超过 100 MB。')
+      if (!isVideo && !sidecar && rawFile.size > 50 * 1024 * 1024) {
+        onFailure('单张图片超过 50 MB 上限，请先压缩或裁剪后再上传。')
         return
       }
-      const { file, resizedInfo } = await downscaleImageIfNeeded(rawFile, 1280)
+      const { file, resizedInfo } = media || isVideo || mode === 'moss-inpaint'
+        ? { file: rawFile, resizedInfo: undefined }
+        : await downscaleImageIfNeeded(rawFile, 1280)
       // 1. Prefer raw binary stream upload (supports up to 100 MB PNG without base64 bloat)
       const res = await fetch(
         `/api/inputs/upload-file?filename=${encodeURIComponent(file.name)}&kind=input`,
@@ -606,17 +752,18 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
       )
       if (res.ok) {
         const data = (await res.json()) as { filename: string; fullPath: string; url: string }
+        if (revision !== editRevision.current) return
         onDone({ path: data.fullPath, url: data.url })
         onToast(resizedInfo ? `已上传素材：${resizedInfo}` : `已上传素材：${rawFile.name}`)
         return
       }
-      if (res.status !== 404) {
+      if (res.status !== 404 || isVideo || sidecar) {
         const errData = await res.json().catch(() => ({}))
         throw new Error(errData?.error || `上传失败 (HTTP ${res.status})`)
       }
       // 2. Fallback when older backend hasn't restarted yet: base64 upload (auto-compress if >16 MB)
       const dataUrl =
-        file.size > 16 * 1024 * 1024
+        !media && !isVideo && mode !== 'moss-inpaint' && file.size > 16 * 1024 * 1024
           ? await fileToCompressedDataUrl(file)
           : await new Promise<string>((resolve, reject) => {
               const reader = new FileReader()
@@ -625,46 +772,64 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
               reader.readAsDataURL(file)
             })
       const uploaded = await api.uploadInput(dataUrl, 'input')
+      if (revision !== editRevision.current) return
       onDone({ path: uploaded.fullPath, url: uploaded.url })
       onToast(resizedInfo ? `已上传素材：${resizedInfo}` : `已上传素材：${rawFile.name}`)
     } catch (e) {
-      onToast(e instanceof Error ? e.message : String(e))
+      onFailure(e instanceof Error ? e.message : String(e))
+    } finally {
+      uploadActive.current = false
+      setUploadingOriginal(false)
     }
   }
 
+  // Keep the selected order. The first image is the guide, even if a smaller file uploads faster.
+  const addReferences = async (files: File[]) => {
+    if (!files.length) return
+    if (uploadActive.current || uploadingRefs) return onToast('参考图正在上传，请稍候。')
+    const remaining = Math.max(0, maxRefs - refInputs.length)
+    if (files.length > remaining) {
+      return onToast(`当前模式最多支持 ${maxRefs} 张参考图，还能添加 ${remaining} 张。本次选择的 ${files.length} 张均未添加，请重新选择。`)
+    }
+    setUploadingRefs(true)
+    try {
+      for (const [index, file] of files.entries()) {
+        let accepted = false
+        let failure = '编辑内容已切换。'
+        await handleFileUpload(file, (image) => {
+          accepted = true
+          setRefInputs((prev) => [...prev, image])
+        }, (reason) => { failure = reason })
+        if (!accepted) {
+          const skipped = files.length - index - 1
+          const tail = skipped ? `，后续 ${skipped} 张未上传` : ''
+          return onToast(`第 ${index + 1}/${files.length} 张参考图「${file.name}」未添加${tail}。${failure}`)
+        }
+      }
+    } finally {
+      setUploadingRefs(false)
+    }
+  }
+
+  const inputIsVideo = /\.(mp4|webm|mov|mkv)$/i.test(selectedInput?.path || '')
+  const acceptsVideo = engine === 'tela' && (videoEdit || Boolean(media))
+  const acceptsImage = !videoOnly
+  const toolInput = (inputIsVideo ? acceptsVideo : acceptsImage) ? selectedInput : null
+  const parentId = media || videoEdit ? toolInput?.sourceVersionId : sourceVersionId
   const handleSubmit = async (dryRun: boolean) => {
+    if (conflict) return onToast(conflict)
+    if (editBlocked) return onToast(editHint)
+    if (maskBlocked) return onToast('请先保存当前选区，确认蒙版加载成功。')
+    if (uploadActive.current || uploadingRefs || uploadingOriginal) return onToast('请等待素材上传完成。')
+    if ((media || videoEdit) && (uploadingOriginal || !toolInput)) {
+      return onToast(videoOnly ? '请先选择视频并等待上传完成。' : '请先选择可用的原图或原片。')
+    }
+    if (oldService) return onToast('当前服务尚未加载此功能，请重启工坊服务后刷新页面。')
+    if (assetId && !toolModel?.installed) return onToast('请在「引擎与模型」中安装' + (toolModel?.entry.name || '对应模型') + '。')
+    if (chainRefine && !refinePrompt.trim()) return onToast('请填写 MOSS 精修指令。')
     setSubmitting(true)
     try {
-      const payload: Record<string, unknown> = {
-        engine,
-        mode,
-        prompt,
-        negativePrompt,
-        width,
-        height,
-        steps,
-        cfg,
-        seed,
-        batchCount: mode !== 'tela-upscale' && mode !== 'tela-video' ? batchCount : 1,
-        referenceMaxEdge: mode === 'moss-ref-edit' ? referenceMaxEdge : undefined,
-        frames,
-        denoise,
-        audioMode,
-        presetId: pairingMode === 'recommended' ? selectedPresetId : 'custom',
-        diffusionFile: diffusionFile || undefined,
-        textEncoderFile: textEncoderFile || undefined,
-        vaeFile: vaeFile || undefined,
-        loras: loras.filter((l) => l.file && l.enabled !== false).map(({ file, strength }) => ({ file, strength })),
-        canvasPath: canvasInput?.path,
-        maskPath: maskPath || undefined,
-        firstFramePath: firstFrame?.path,
-        lastFramePath: lastFrame?.path,
-        upscaleInputPath: upscaleInput?.path,
-        refPaths: refInputs.map((r) => r.path),
-        sourceVersionId,
-        dryRun
-      }
-      const task = await api.submitTask(payload)
+      const task = await api.submitTask(taskFields(dryRun))
       setExpandedTaskId(task.id)
       onToast(dryRun ? `已提交参数预检任务 ${task.id}` : `已加入单卡串行队列：${task.id}`)
     } catch (e) {
@@ -697,7 +862,6 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
       }
     }
     const onPaste = (e: ClipboardEvent) => {
-      const supportsRef = mode === 'krea2-ref' || mode === 'moss-ref-edit' || mode === 'tela-image'
       if (!supportsRef || !e.clipboardData) return
       const files: File[] = []
       for (const item of Array.from(e.clipboardData.items)) {
@@ -708,9 +872,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
       }
       if (files.length > 0) {
         e.preventDefault()
-        for (const f of files.slice(0, 4)) {
-          void handleFileUpload(f, (u) => setRefInputs((prev) => [...prev.slice(0, 3), u]))
-        }
+        void addReferences(files)
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -751,7 +913,10 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                 key={id}
                 type="button"
                 className={`engine-btn ${engine === id ? 'active' : ''}`}
-                onClick={() => setEngine(id)}
+                onClick={() => {
+                  if (id !== engine && videoEdit) setRefInputs([])
+                  setEngine(id)
+                }}
               >
                 <div className="engine-btn-top">
                   <span className="engine-name">{ENGINE_META[id].title}</span>
@@ -771,16 +936,20 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
               <h2 className="card-title">{ENGINE_META[engine].title} · 创作参数</h2>
               <p className="card-sub">
                 当前硬件档位：{hardware?.name || '8 GB 显存 · 轻量串行档'}
-                {sourceVersionId ? ` · 承接作品版本 ${sourceVersionId}` : ''}
+                {parentId ? ` · 承接作品版本 ${parentId}` : ''}
               </p>
             </div>
-            <div className="seg-control">
+            <div className="seg-control studio-mode-tabs">
               {ENGINE_META[engine].modes.map((m) => (
                 <button
                   key={m.id}
                   type="button"
                   className={`seg-btn ${mode === m.id ? 'active' : ''}`}
-                  onClick={() => setMode(m.id)}
+                  onClick={() => {
+                    if (videoEdit !== (m.id === 'tela-video-edit')) setRefInputs([])
+                    if (m.id === 'moss-ref-edit') setLoras((prev) => manualLoras(m.id, prev))
+                    setMode(m.id)
+                  }}
                 >
                   {m.label}
                 </button>
@@ -789,7 +958,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
           </div>
 
           {/* 搭配模式：推荐搭配 vs 用户自由搭配 */}
-          <div className="field">
+          {!media && <div className="field">
             <div className="field-label">
               <span>模型搭配方式</span>
               <div className="seg-control">
@@ -871,10 +1040,10 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                 </div>
               </div>
             )}
-          </div>
+          </div>}
 
           {/* 提示词 */}
-          {mode !== 'tela-upscale' && (
+          {!media && (
             <div className="field">
               <div className="field-label">
                 <span>创作提示词 (Prompt · 支持 Ctrl+Enter 快速提交)</span>
@@ -920,7 +1089,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
           )}
 
           {/* 尺寸与采样参数 */}
-          {mode !== 'tela-upscale' && (
+          {!media && (
             <div className="field">
               <div className="field-label">
                 <span>
@@ -969,7 +1138,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   <input className="input" type="number" min={0} value={seed} onChange={(e) => setSeed(Number(e.target.value))} />
                 </div>
               </div>
-              {mode !== 'tela-video' && (
+              {!videoMode && !chainRefine && (
                 <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-dim)' }}>连续出图张数（1–8）：</span>
@@ -1010,15 +1179,14 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
             <div className="field">
               <div className="row-3">
                 <div>
-                  <div className="field-label">帧数 (73帧≈3秒)</div>
+                  <div className="field-label">帧数（输出 {h3FrameCount(frames)} 帧 · {(h3FrameCount(frames) / 24).toFixed(1)} 秒）</div>
                   <input className="input" type="number" min={9} max={hardware?.tela.maxVideoFrames || 121} value={frames} onChange={(e) => setFrames(Number(e.target.value))} />
                 </div>
                 <div>
                   <div className="field-label">音频模式</div>
-                  <select className="select" value={audioMode} onChange={(e) => setAudioMode(e.target.value as 'off' | 'sync' | 'keep')}>
-                    <option value="off">静音 (off)</option>
-                    <option value="sync">同步生成声音 (sync)</option>
-                    <option value="keep">保留原声 (keep)</option>
+                  <select className="select" value={audioMode} onChange={(e) => setAudioMode(e.target.value === 'sync' ? 'sync' : 'off')}>
+                    <option value="off">静音</option>
+                    <option value="sync">同步生成声音</option>
                   </select>
                 </div>
                 <div>
@@ -1026,11 +1194,11 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   <div style={{ display: 'flex', gap: 6 }}>
                     <label className="btn btn-sm" style={{ flex: 1 }}>
                       {firstFrame ? '已选首帧 ✓' : '选首帧图'}
-                      <input type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && handleFileUpload(e.target.files[0], setFirstFrame)} />
+                      <input type="file" accept="image/*" hidden disabled={!!extension || uploadingOriginal} onChange={(e) => e.target.files?.[0] && handleFileUpload(e.target.files[0], setFirstFrame)} />
                     </label>
                     <label className="btn btn-sm" style={{ flex: 1 }}>
                       {lastFrame ? '已选尾帧 ✓' : '选尾帧图'}
-                      <input type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && handleFileUpload(e.target.files[0], setLastFrame)} />
+                      <input type="file" accept="image/*" hidden disabled={uploadingOriginal} onChange={(e) => e.target.files?.[0] && handleFileUpload(e.target.files[0], setLastFrame)} />
                     </label>
                   </div>
                 </div>
@@ -1040,23 +1208,171 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   <img src={firstFrame.url} alt="首帧" style={{ height: 56, borderRadius: 6 }} />
                   <span style={{ fontSize: 12, color: 'var(--text-dim)' }}>已绑定首帧构图（将在本次生成中作为起始画面）</span>
                   <button type="button" className="btn btn-sm" onClick={() => setFirstFrame(null)}>移除</button>
+                  <button type="button" className="btn btn-sm" disabled={refInputs.length >= maxRefs}
+                    onClick={() => { setRefInputs([...refInputs, { ...firstFrame, role: '角色' }]); setFirstFrame(null) }}>改为造型参考</button>
                 </div>
               )}
+              {lastFrame && <div className="actions-bar">
+                <img src={lastFrame.url} alt="尾帧" style={{ height: 56, borderRadius: 6 }} />
+                <button type="button" className="btn btn-sm" onClick={() => setLastFrame(null)}>移除尾帧</button>
+              </div>}
+              <div className="actions-bar">
+                {extension ? <>
+                  <video className="studio-source-video" controls preload="metadata" src={extension.url} />
+                  <button type="button" className="btn btn-sm" onClick={() => setExtension(null)}>移除续写原片</button>
+                </> : <>
+                  {!firstFrame && shots.length === 0 && <label className="btn btn-sm">续写原片 · 承接末 5 帧
+                    <input type="file" accept=".mp4,.mov,.webm,.mkv" hidden disabled={uploadingOriginal}
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0]
+                        if (!file) return
+                        e.target.value = ''
+                        await handleFileUpload(file, (u) => { setExtension(u); setSourceVersionId(undefined) })
+                      }} />
+                  </label>}
+                  <button type="button" className="btn btn-sm" disabled={shots.length >= 64 || refInputs.some((r) => r.pin != null)}
+                    onClick={() => setShots([...shots, ...Array.from({ length: shots.length ? 1 : 2 }, () => ({ prompt: '', frames }))])}>
+                    {shots.length ? '加一镜' : '按分镜生成'}
+                  </button>
+                  {shots.length > 0 && <span>共 {shots.reduce((n, s) => n + h3FrameCount(s.frames), 0)} 帧 · 各镜共用上方描述和造型参考</span>}
+                </>}
+              </div>
+              {shots.map((shot, i) => {
+                const change = (patch: Partial<typeof shot>) => setShots(shots.map((s, j) => j === i ? { ...s, ...patch } : s))
+                return <div key={i} className="actions-bar">
+                  <input className="input" style={{ flex: 1 }} aria-label={'镜头 ' + (i + 1)} placeholder={'镜头 ' + (i + 1)}
+                    value={shot.prompt} onChange={(e) => change({ prompt: e.target.value })} />
+                  <input className="input" type="number" aria-label={'镜头帧数 ' + (i + 1)} min={9} max={hardware?.tela.maxVideoFrames}
+                    style={{ width: 74 }} value={shot.frames} onChange={(e) => change({ frames: Number(e.target.value) })} />
+                  {i > 0 && <label><input type="checkbox" checked={shot.chain !== false} onChange={(e) => change({ chain: e.target.checked })} />承接上镜</label>}
+                  <button type="button" className="btn btn-sm" onClick={() => setShots(shots.length === 2 ? [] : shots.filter((_, j) => j !== i))}>
+                    {shots.length === 2 ? '退出分镜' : '移除'}
+                  </button>
+                </div>
+              })}
             </div>
           )}
 
-          {/* Tela 超分专属 */}
-          {mode === 'tela-upscale' && (
+          {(mode === 'krea2-control' || mode === 'krea2-ref') && (
             <div className="field">
-              <div className="field-label">选择要进行 RelayVSR 2x 放大的原图或原片</div>
-              <div className="actions-bar" style={{ marginTop: 0 }}>
-                <label className="btn btn-sm">
-                  上传图片进行 2x 放大
-                  <input type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && handleFileUpload(e.target.files[0], setUpscaleInput)} />
-                </label>
-                {upscaleInput && <span className="badge badge-ok">已选择：{upscaleInput.path.split(/[\\/]/).pop()}</span>}
+              <div className="field-label">{media ? '控制图类型' : '首张参考图预处理'}</div>
+              <div className="seg-control studio-mode-tabs">
+                {!media && <button type="button" className={'seg-btn' + (!autoControl ? ' active' : '')}
+                  onClick={() => setAutoControl('')}>使用原图</button>}
+                {(Object.keys(CONTROL_LABELS) as ControlType[]).map((key) => (
+                  <button key={key} type="button" className={'seg-btn' + (controlChoice === key ? ' active' : '')}
+                    aria-pressed={controlChoice === key} onClick={() => media ? setControl(key) : setAutoControl(key)}>
+                    {CONTROL_LABELS[key]}
+                  </button>
+                ))}
               </div>
-              <p className="card-sub" style={{ marginTop: 6 }}>也可以在「作品版本库」中点击任意图片或短片卡片的「送去 2x 超分」一键带入。</p>
+              {autoControl && !media && <p className="card-sub">自动提取{CONTROL_LABELS[autoControl]}。先引导构图，再去掉控制条件收尾。第二张图作为额外参考。</p>}
+              {autoControl === 'pose' && !media && <p className="card-sub">控姿试用。请在提示词中写清人物相对位置和动作，检查手脚是否串色。</p>}
+              {autoControl === 'depth' && !media && <p className="card-sub">深度参考试用。UniDepth 引导空间布局，构图可能有偏移。</p>}
+              {controlChoice === 'depth' && <p className="card-sub">Depth Anything V2 Large · 仅限非商业用途</p>}
+            </div>
+          )}
+
+          {(media || videoEdit) && (
+            <div className="field">
+              <div className="field-label">{media?.title || '编辑原视频'}</div>
+              <div className="actions-bar" style={{ marginTop: 0 }}>
+                <input ref={originalPicker} type="file" hidden
+                  accept={[acceptsImage && '.png,.jpg,.jpeg,.webp,.bmp', acceptsVideo && '.mp4,.mov,.webm,.mkv'].filter(Boolean).join(',')}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0]
+                    if (!file) return
+                    e.target.value = ''
+                    await handleFileUpload(file, (u) => { setToolInput(u); setDub({}); setEditStart(undefined); setLoopEdit(false) })
+                  }}
+                />
+                <button type="button" className="btn btn-sm" disabled={uploadingOriginal}
+                  onClick={() => originalPicker.current?.click()}>
+                  {uploadingOriginal ? '上传中…' : (toolInput ? '更换' : '选择') + (videoOnly ? '原片' : acceptsVideo ? '图片或视频' : '原图')}
+                </button>
+                {toolInput && <span className="badge badge-ok">{toolInput.path.split(/[\\/]/).pop()}</span>}
+              </div>
+              {toolInput && (inputIsVideo && acceptsVideo ? (
+                <video ref={sourceVideo} className="studio-source-video" controls preload="metadata" src={toolInput.url}
+                  onTimeUpdate={({ currentTarget: v }) => {
+                    if (videoEdit && loopEdit && editStart !== undefined && !v.paused &&
+                      (v.currentTime < editStart / 24 - 0.05 || v.currentTime >= (editStart + h3FrameCount(frames)) / 24)) v.currentTime = editStart / 24
+                  }} />
+              ) : !inputIsVideo && media && acceptsImage ? (
+                <div className="actions-bar">
+                  <button type="button" className="btn btn-sm" onClick={() => onPreviewImage({ url: toolInput.url, title: '原图' })}>
+                    <img key={toolInput.url + mode} src={toolInput.url} alt="预览原图" style={{ maxWidth: 120, maxHeight: 144 }}
+                      onLoad={({ currentTarget: img }) => setUpscaleSize(`${img.naturalWidth} × ${img.naturalHeight}` +
+                        (media.scale > 1 ? ` → ${img.naturalWidth * media.scale} × ${img.naturalHeight * media.scale}` : ''))}
+                      onError={() => setUpscaleSize('原图无法预览，请重新选择图片。')}
+                    />
+                  </button>
+                  <span aria-live="polite">{upscaleSize}</span>
+                </div>
+              ) : <p className="card-sub">请更换为当前任务支持的素材。</p>)}
+              {media && <p className="card-sub" style={{ marginTop: 6 }}>{media.hint}</p>}
+              {mode === 'tela-dub' && <div className="actions-bar">
+                {(['dubPath', 'subtitlePath'] as const).map((key) => <React.Fragment key={key}>
+                  <label className="btn btn-sm">
+                    {key === 'dubPath' ? '配音 WAV' : '字幕 SRT'}
+                    <input type="file" hidden disabled={uploadingOriginal} accept={key === 'dubPath' ? '.wav' : '.srt'}
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0]
+                        if (!file) return
+                        e.target.value = ''
+                        await handleFileUpload(file, (f) => setDub((v) => ({ ...v, [key]: f.path })))
+                      }} />
+                  </label>
+                  {dub[key] && <button type="button" className="btn btn-sm" onClick={() => setDub({ ...dub, [key]: undefined })}>
+                    移除 {dub[key].split(/[\\/]/).pop()}
+                  </button>}
+                </React.Fragment>)}
+              </div>}
+              {videoEdit && <>
+                <div className="actions-bar">
+                  <label>输出帧数
+                    <input className="input" type="number" min={9} max={hardware?.tela.maxVideoFrames || 121}
+                      value={frames} onChange={(e) => setFrames(Number(e.target.value))} />
+                  </label>
+                  <label><input type="checkbox" checked={keepAudio} onChange={(e) => setKeepAudio(e.target.checked)} /> 保留源片音轨</label>
+                </div>
+                <div className="actions-bar">
+                  <label><input type="checkbox" checked={editStart !== undefined}
+                    onChange={(e) => { setEditStart(e.target.checked ? Math.floor((sourceVideo.current?.currentTime || 0) * 24) : undefined); setLoopEdit(false) }} />
+                    只重做选段并保留整片</label>
+                  {editStart !== undefined && <>
+                    <label>起点帧（24 fps）
+                      <input className="input" type="number" min={0} value={editStart} onChange={(e) => setEditStart(Number(e.target.value))} />
+                    </label>
+                    <button type="button" className="btn btn-sm" onClick={() => setEditStart(Math.floor((sourceVideo.current?.currentTime || 0) * 24))}>从当前画面开始</button>
+                    <button type="button" className="btn btn-sm" onClick={() => {
+                      const v = sourceVideo.current
+                      if (!v) return
+                      if (loopEdit) v.pause()
+                      else { v.currentTime = editStart / 24; void v.play().catch(() => setLoopEdit(false)) }
+                      setLoopEdit(!loopEdit)
+                    }}>{loopEdit ? '结束循环' : '循环预览'}</button>
+                  </>}
+                </div>
+                <p className="card-sub">{editStart === undefined ? '从开头另存片段' : '替换帧 ' + editStart + ' 至 ' + (editStart + h3FrameCount(frames) - 1) + '，原画幅另存整片'} ·
+                  {h3FrameCount(frames)} 帧，约 {(h3FrameCount(frames) / 24).toFixed(1)} 秒。用 &lt;Video 1&gt; 指代原片，&lt;Picture 1&gt; 指代第一张参考图。</p>
+              </>}
+            </div>
+          )}
+
+          {oldService && <p className="badge badge-warn">当前服务尚未加载此功能，请重启工坊服务后刷新页面。</p>}
+          {toolModel && !toolModel.installed && (
+            <button type="button" className="btn btn-sm" onClick={onGoAssets}>去安装{toolModel.entry.name}</button>
+          )}
+
+          {engine === 'krea2' && !media && (
+            <div className="field">
+              <label className="field-label"><span><input type="checkbox" checked={refining} onChange={(e) => setRefining(e.target.checked)} /> 出图后交给 MOSS 精修</span></label>
+              {refining && <>
+                <textarea className="textarea" value={refinePrompt} placeholder="描述精修后的画面和需要保留的细节"
+                  onChange={(e) => setRefinePrompt(e.target.value)} />
+                <p className="card-sub">单张生成，精修强度 0.32。作品库保留 Krea2 原稿和 MOSS 精修版。</p>
+              </>}
             </div>
           )}
 
@@ -1072,19 +1388,29 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                 <input
                   type="file"
                   accept="image/*"
-                  hidden
-                  onChange={(e) => e.target.files?.[0] && handleFileUpload(e.target.files[0], (u) => { setCanvasInput(u); setMaskPath('') })}
+                  hidden disabled={uploadingOriginal}
+                  onChange={(e) => e.target.files?.[0] && handleFileUpload(e.target.files[0], (u) => { loadCanvas(u); setSourceVersionId(undefined) })}
                 />
               </label>
+              {mode === 'moss-inpaint' && (
+                <label className="local-refine-option">
+                  <input type="checkbox" checked={localRefine} onChange={(e) => setLocalRefine(e.target.checked)} />
+                  局部精修 · 放大涂抹区域处理，保留原图尺寸和选区外像素
+                </label>
+              )}
               {canvasInput && mode === 'moss-inpaint' && (
                 <MaskCanvas
+                  key={canvasRevision}
                   imageUrl={canvasInput.url}
                   savedMaskPath={maskPath}
-                  onSaveMask={async (dataUrl) => {
-                    const res = await api.uploadInput(dataUrl, 'mask')
-                    setMaskPath(res.fullPath)
-                    onToast('重绘蒙版已保存！')
+                  savedMaskUrl={maskPath ? pathToPreviewUrl(maskPath) : undefined}
+                  regions={regions}
+                  onDirtyChange={setMaskDirty}
+                  onSelectRegion={(region) => {
+                    setMaskPath(region.maskPath)
+                    setRegions((all) => [...all.filter((r) => r.maskPath !== region.maskPath && r.name !== region.name), region])
                   }}
+                  onSaveMask={async (dataUrl) => (await api.uploadInput(dataUrl, 'mask')).fullPath}
                 />
               )}
               {canvasInput && mode === 'moss-img2img' && (
@@ -1096,7 +1422,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
           )}
 
           {/* 参考图（Krea2 参考 / MOSS 多图参考 / Tela 参考） */}
-          {(mode === 'krea2-ref' || mode === 'moss-ref-edit' || mode === 'tela-image') && (
+          {supportsRef && (
             <div
               className="field"
               style={
@@ -1112,46 +1438,32 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
               onDrop={(e) => {
                 e.preventDefault()
                 setRefDragOver(false)
-                const files = Array.from(e.dataTransfer.files || [])
-                  .filter((f) => f.type.startsWith('image/'))
-                  .slice(0, 4)
-                for (const f of files) {
-                  void handleFileUpload(f, (u) => setRefInputs((prev) => [...prev.slice(0, 3), u]))
-                }
+                void addReferences(Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith('image/')))
               }}
             >
               <div className="field-label">
                 <span>
-                  参考图（最多 {mode === 'krea2-ref' ? '2' : '4'} 张 · 超 1280px 自动等比缩放 · 单张上限 50 MB · 支持拖入或 Ctrl+V）
+                  参考图（最多 {maxRefs} 张 · 超 1280px 自动等比缩放 · 单张上限 50 MB · 支持拖入或 Ctrl+V）
                 </span>
                 <label className="btn btn-sm">
-                  + 添加参考图 ({refInputs.length}/{mode === 'krea2-ref' ? 2 : 4})
+                  {uploadingRefs ? '上传中…' : '+ 添加参考图'} ({refInputs.length}/{maxRefs})
                   <input
                     type="file"
                     accept="image/*"
                     multiple
-                    hidden
+                    hidden disabled={uploadingOriginal || uploadingRefs}
                     onChange={(e) => {
-                      const maxRefs = mode === 'krea2-ref' ? 2 : 4
-                      const remain = maxRefs - refInputs.length
-                      if (remain <= 0) {
-                        e.target.value = ''
-                        onToast(`当前模式最多支持 ${maxRefs} 张参考图，请先移除已有参考图。`)
-                        return
-                      }
-                      const files = Array.from(e.target.files || []).slice(0, remain)
+                      void addReferences(Array.from(e.target.files || []))
                       e.target.value = ''
-                      for (const f of files) {
-                        void handleFileUpload(f, (u) => setRefInputs((prev) => [...prev.slice(0, maxRefs - 1), u]))
-                      }
                     }}
                   />
                 </label>
               </div>
+              {conflict && <p className="card-sub" role="alert">{conflict}</p>}
               {refInputs.length > 0 && (
                 <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: mode === 'moss-ref-edit' ? 10 : 0 }}>
                   {refInputs.map((r, i) => (
-                    <div key={r.path} style={{ position: 'relative' }}>
+                    <div key={i + r.path} style={{ position: 'relative' }}>
                       <img
                         src={r.url}
                         alt={`参考${i + 1}`}
@@ -1161,7 +1473,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                         type="button"
                         className="btn btn-sm"
                         title="框选裁剪出人物主体（推荐用于多视图人设卡）"
-                        style={{ position: 'absolute', bottom: 3, left: 3, padding: '1px 6px', fontSize: 11, background: 'rgba(15,23,42,0.82)', color: '#fff', border: '1px solid rgba(255,255,255,0.22)' }}
+                        style={{ position: 'absolute', top: 60, left: 3, padding: '1px 6px', fontSize: 11, background: 'rgba(15,23,42,0.82)', color: '#fff', border: '1px solid rgba(255,255,255,0.22)' }}
                         onClick={() => setCropRefIdx(i)}
                       >
                         ✂ 裁剪
@@ -1174,6 +1486,16 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                       >
                         ×
                       </button>
+                      <select className="select" aria-label={'参考图 ' + (i + 1) + ' 用途'} value={r.role || '通用'}
+                        disabled={i === 0 && !!controlChoice && !conflict}
+                        onChange={(e) => updateRef(i, { role: e.target.value as ReferenceRole })}>
+                        {REF_ROLES.map((role) => <option key={role}>{role}</option>)}
+                      </select>
+                      {mode === 'tela-video' && !shots.length && <label>定位帧
+                        <input className="input" type="number" min={extension ? 5 : 1} max={h3FrameCount(frames) - 2}
+                          value={r.pin ?? ''} placeholder="仅参考" style={{ maxWidth: 92 }}
+                          onChange={(e) => updateRef(i, { pin: e.target.value === '' ? null : Number(e.target.value) })} />
+                      </label>}
                     </div>
                   ))}
                 </div>
@@ -1203,13 +1525,11 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
           )}
 
           {/* LoRA 组合与强度 */}
-          {mode !== 'tela-upscale' && (() => {
+          {!media && (() => {
             const isControlLora = (file: string, cat?: string) =>
               cat === '控制' || /dwpose|openpose|depth|canny|controlnet|control_lora/i.test(file)
             const isKreaRefLora = (file: string, cat?: string) =>
               cat === '参考' || /style_reference|identity_edit|general_edit/i.test(file)
-            const isMossEditLora = (file: string) => /moss_image_edit_lora/i.test(file)
-            const enabledLoras = loras.filter((l) => l.file && l.enabled !== false)
             const activeControlLoras =
               engine === 'krea2'
                 ? enabledLoras.filter((l) => {
@@ -1230,13 +1550,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
               engine === 'krea2' &&
               steps > 12 &&
               /turbo/i.test(diffusionFile || selectedPresetId || 'turbo')
-            const mossEditEntry = enabledLoras.find((l) => isMossEditLora(l.file))
-            const mossNonEditLoras =
-              engine === 'moss' && mode === 'moss-ref-edit'
-                ? enabledLoras.filter((l) => !isMossEditLora(l.file))
-                : []
-            const mossNonEditSum = mossNonEditLoras.reduce((acc, l) => acc + Math.abs(l.strength || 0), 0)
-            const mossEditFileInLocal = (localModels?.loras || []).find((f) => isMossEditLora(f.filename))?.filename
+            const mossNonEditSum = mossRefEdit ? enabledLoras.reduce((sum, l) => sum + Math.abs(l.strength), 0) : 0
 
             return (
             <div className="field">
@@ -1251,7 +1565,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                 </button>
               </div>
 
-              {engine === 'krea2' && mode === 'krea2-ref' && refInputs.length > 0 && !hasKreaRefLora && (
+              {engine === 'krea2' && mode === 'krea2-ref' && refInputs.length > 0 && !autoControl && !hasKreaRefLora && (
                 <div
                   style={{
                     marginBottom: 10,
@@ -1330,7 +1644,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                 </div>
               )}
 
-              {activeControlLoras.length > 0 && (
+              {activeControlLoras.length > 0 && !controlChoice && (
                 <div
                   style={{
                     marginBottom: 10,
@@ -1368,48 +1682,20 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                 </div>
               )}
 
-              {engine === 'moss' && mode === 'moss-ref-edit' && (!mossEditEntry || mossEditEntry.strength < 0.9) && (
-                <div
-                  style={{
-                    marginBottom: 10,
-                    padding: '9px 12px',
-                    borderRadius: 10,
-                    background: 'var(--warn-bg)',
-                    border: '1px solid rgba(251, 191, 36, 0.42)',
-                    fontSize: 12,
-                    color: 'var(--text)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                    flexWrap: 'wrap'
-                  }}
-                >
-                  <span>
-                    ⚠ MOSS 参考编辑模式需要 <strong>moss_image_edit_lora（强度 1.0）</strong> 才能锁定参考图人物特征。
-                  </span>
-                  {mossEditFileInLocal && (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      onClick={() => {
-                        setLoras((prev) => {
-                          const idx = prev.findIndex((x) => isMossEditLora(x.file))
-                          if (idx >= 0) {
-                            return prev.map((x, i) => (i === idx ? { ...x, enabled: true, strength: 1.0 } : x))
-                          }
-                          return [{ file: mossEditFileInLocal, strength: 1.0, enabled: true }, ...prev]
-                        })
-                        onToast('已启用 MOSS 参考编辑适配器（强度 1.0）！')
-                      }}
-                    >
-                      一键启用编辑适配器 (1.0)
-                    </button>
+              {mossRefEdit && (
+                <div className="field-label" role="status">
+                  {editFile ? (
+                    <span title={editFile}>MOSS 编辑适配器 · 强度 1.0 <span className="badge badge-ok">已自动启用</span></span>
+                  ) : (
+                    <>
+                      <span>{editHint}</span>
+                      {inventory && <button type="button" className="btn btn-sm" onClick={onGoAssets}>前往引擎与模型</button>}
+                    </>
                   )}
                 </div>
               )}
 
-              {engine === 'moss' && mode === 'moss-ref-edit' && (mossNonEditLoras.length > 2 || mossNonEditSum > 1.5) && (
+              {mossRefEdit && (enabledLoras.length > 2 || mossNonEditSum > 1.5) && (
                 <div
                   style={{
                     marginBottom: 10,
@@ -1427,17 +1713,13 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   }}
                 >
                   <span>
-                    ⚠ 当前额外叠加了 {mossNonEditLoras.length} 个画风 LoRA（总强度 {mossNonEditSum.toFixed(1)}），过高会冲淡参考图人物一致性，建议保留 1–2 个且总强度 ≤ 1.2。
+                    ⚠ 当前额外叠加了 {enabledLoras.length} 个画风 LoRA（总强度 {mossNonEditSum.toFixed(1)}），过高会冲淡参考图人物一致性，建议保留 1–2 个且总强度 ≤ 1.2。
                   </span>
                   <button
                     type="button"
                     className="btn btn-sm"
                     onClick={() => {
-                      setLoras((prev) =>
-                        prev.map((item) =>
-                          isMossEditLora(item.file) ? item : { ...item, strength: Math.min(item.strength, 0.5) }
-                        )
-                      )
+                      setLoras((prev) => prev.map((item) => ({ ...item, strength: Math.min(item.strength, 0.5) })))
                       onToast('已将画风 LoRA 强度下调至 ≤ 0.5，优先保住参考图人物特征。')
                     }}
                   >
@@ -1445,7 +1727,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   </button>
                 </div>
               )}
-              {loras.length === 0 && (
+              {!mossRefEdit && loras.length === 0 && (
                 <div
                   style={{
                     fontSize: 12,
@@ -1566,28 +1848,28 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
           })()}
 
           <div className="actions-bar">
-            <button type="button" className="btn btn-primary" disabled={submitting} onClick={() => handleSubmit(false)}>
-              {submitting ? '提交中...' : '加入单卡队列生成'}
+            <button type="button" className="btn btn-primary" disabled={submitDisabled} onClick={() => handleSubmit(false)}>
+              {submitting ? '提交中…' : media ? '加入队列 · ' + media.title : chainRefine ? '生成并精修' : '加入单卡队列生成'}
             </button>
-            <button type="button" className="btn" disabled={submitting} onClick={() => handleSubmit(true)}>
+            <button type="button" className="btn" disabled={submitDisabled} onClick={() => handleSubmit(true)}>
               仅参数预检 (Dry-Run)
             </button>
-            <button type="button" className="btn" onClick={() => setShowBatch((v) => !v)}>
+            {basicRecipe && <button type="button" className="btn" onClick={() => setShowBatch((v) => !v)}>
               {showBatch ? '收起固定种子批测' : '固定种子对照批测'}
-            </button>
-            <button type="button" className="btn" onClick={() => setShowRecipes((v) => !v)}>
+            </button>}
+            {basicRecipe && <button type="button" className="btn" onClick={() => setShowRecipes((v) => !v)}>
               我的配方 ({recipes.length})
-            </button>
+            </button>}
           </div>
 
-          {showBatch && (
+          {basicRecipe && showBatch && (
             <div className="section-block" style={{ marginTop: 14, marginBottom: 0 }}>
               <div className="field-label">
                 <span>固定种子单变量对照批测（一次串行出多张对比）</span>
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                 <select className="select" style={{ maxWidth: 190 }} value={batchType} onChange={(e) => setBatchType(e.target.value as 'lora-strength' | 'steps')}>
-                  <option value="lora-strength">首条 LoRA 强度对照</option>
+                  <option value="lora-strength">{mossRefEdit ? '首条附加 LoRA 强度对照' : '首条 LoRA 强度对照'}</option>
                   <option value="steps">采样步数 (Steps) 对照</option>
                 </select>
                 <input
@@ -1597,14 +1879,14 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   onChange={(e) => setBatchValues(e.target.value)}
                   placeholder="逗号分隔 2–5 个值，如 0.4, 0.75, 1.1"
                 />
-                <button type="button" className="btn btn-sm btn-primary" disabled={submitting} onClick={handleBatchSubmit}>
+                <button type="button" className="btn btn-sm btn-primary" disabled={submitDisabled} onClick={handleBatchSubmit}>
                   锁定种子批量入队
                 </button>
               </div>
             </div>
           )}
 
-          {showRecipes && (
+          {basicRecipe && showRecipes && (
             <div className="section-block" style={{ marginTop: 14, marginBottom: 0 }}>
               <div className="field-label">
                 <span>我的创作配方（保存/一键套用/导入导出 .recipe.json）</span>
@@ -1714,7 +1996,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
         open={loraPickerOpen}
         engine={engine}
         targetIdx={loraPickerTargetIdx}
-        availableLoras={localModels?.loras || []}
+        availableLoras={selectableLoras}
         selectedFiles={loras.map((l) => l.file).filter(Boolean)}
         favSet={favSet}
         onPick={handlePickLoraFromModal}
@@ -1733,9 +2015,11 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
           const targetIdx = cropRefIdx
           if (targetIdx === null) return
           await handleFileUpload(croppedFile, (uploaded) => {
-            setRefInputs((prev) => prev.map((item, idx) => (idx === targetIdx ? uploaded : item)))
+            if (refInputs[targetIdx]) {
+              setRefInputs((all) => all.map((item) => item.path === refInputs[targetIdx].path ? { ...item, ...uploaded } : item))
+              onToast('已应用裁剪后的参考图！')
+            }
           })
-          onToast('已应用裁剪后的参考图！')
         }}
       />
     </div>

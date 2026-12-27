@@ -1,0 +1,57 @@
+# Krea2 control pass. Remove reference tokens for the final steps to avoid a visible patch grid.
+var {
+    model_path = ""
+    vae_path = ""
+    text_path = ""
+    vision_path = ""
+    references = [""]
+    loras = [""]
+    strengths = [1.0]
+    has_styles = false
+    target = ""
+    seed = 42
+    width = 1024
+    height = 1024
+    steps = 8
+    guide_steps = 6
+    plain = true
+    scale = 1.0
+}
+
+fn read_image(path) {
+    return image::to_f32(image::load(path), channels = 3)
+}
+
+fn encode_guide(input, vae, rng, size) {
+    aligned = tensor::interpolate(input, size = size, mode = "bilinear", antialias = true)
+    return vae_to_dit_latents(vae, vae_encode(vae, aligned, rng = rng, tiling = tiling(tile_size_w = 64, tile_size_h = 64)))
+}
+
+fn main(prompt, negative) {
+    base = load_dit(model_path, family = "krea2", params_backend = "cpu")
+    control = apply_loras(base, load_loras(loras), weights = strengths)
+    style = if has_styles { apply_loras(base, load_loras(loras[1:]), weights = strengths[1:]) } else { base }
+    enc = load_text_encoder(text_path, family = "krea2", params_backend = "cpu", vision_path = vision_path)
+    vae = load_vae(vae_path, family = "krea2", params_backend = "cpu")
+    images = map(references, process = read_image)
+    guides = map(images, process = encode_guide, size = [width, height], vae = vae, rng = make_rng("cuda", seed = seed))
+    cond = encode_prompt(enc, prompt, width = width, height = height, media = images)
+    drawing = predictor(control, cond, ref_latents = guides, ref_index_mode = "increase", force_ref_timestep_zero = true)
+    finish = predictor(style, cond)
+    guide = if plain { drawing } else {
+        neg = encode_prompt(enc, negative, width = width, height = height)
+        cfg(drawing, predictor(control, neg, ref_latents = guides, ref_index_mode = "increase", force_ref_timestep_zero = true), scale = scale)
+    }
+    paint = if plain { finish } else {
+        neg = encode_prompt(enc, negative, width = width, height = height)
+        cfg(finish, predictor(style, neg), scale = scale)
+    }
+    canvas = tensor::zeros(latent_shape(vae, width = width, height = height))
+    schedule = make_sigmas(guide, latent = canvas, steps = steps, scheduler = "discrete")
+    rng = make_rng("cuda", seed = seed)
+    noise = add_noise(guide, canvas, tensor::randn_like(canvas, rng = rng), sigma = schedule[0])
+    layout = sample(noise, schedule[:guide_steps + 1], predict = guide, method = "euler", rng = rng)
+    result = sample(layout, schedule[guide_steps:], predict = paint, method = "euler", rng = rng)
+    pixels = vae_decode(vae, dit_to_vae_latents(vae, result), tiling = tiling(tile_size_w = 64, tile_size_h = 64))
+    return image::save(target, pixels)
+}

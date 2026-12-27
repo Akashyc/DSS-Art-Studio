@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DERIVED_ROOT, ENGINE_DIRS, OUTPUTS_ROOT, SETTINGS_ROOT, STUDIO_PREFS_FILE, type EngineId } from '../config.js'
 import { findEngineBinary, type GenerationRequest, type TaskMode } from '../rules/validator.js'
+import { isMediaTool, CONTROL_LABELS } from '../rules/media-modes.js'
+import type { EngineRunResult } from './engines/types.js'
 
 export const THUMBS_ROOT = path.join(DERIVED_ROOT, 'thumbs')
 
@@ -49,6 +51,7 @@ export function ensureArtworkThumb(version: ArtworkVersion): Promise<string | nu
 
 export interface ArtworkVersion {
   id: string
+  taskId?: string
   createdAt: string
   engine: EngineId
   mode: TaskMode
@@ -57,11 +60,53 @@ export interface ArtworkVersion {
   relativePath: string
   fullPath: string
   sizeBytes: number
+  sha256?: string
   durationMs: number
   prompt: string
   params: GenerationRequest
+  models?: string[]
+  references?: { role: string; path: string }[]
+  replay?: 'resolved' | 'settings-only'
+  output?: { width: number; height: number; frames?: number; fps?: number; duration?: number; audio?: boolean }
   sourceVersionId?: string
   engineCommand?: string
+}
+
+export function artworkReferences(params: GenerationRequest) {
+  const references: NonNullable<ArtworkVersion['references']> = []
+  const reference = (role: string, file?: string) => {
+    if (file) references.push({ role, path: file })
+  }
+  reference('底图', params.canvasPath)
+  reference(params.maskRegions?.find((r) => r.maskPath === params.maskPath)?.name || '重绘区', params.maskPath)
+  reference('首帧', params.firstFramePath)
+  reference('尾帧', params.lastFramePath)
+  reference('原片', params.videoInputPath)
+  reference('配音', params.dubPath)
+  reference('字幕', params.subtitlePath)
+  reference('续写原片', params.extendPath)
+  reference('超分原件', params.upscaleInputPath)
+  params.refPaths?.forEach((file, i) => {
+    const pin = params.refPins?.[i]
+    const role = params.refRoles?.[i]
+    const label = !i && params.controlType ? CONTROL_LABELS[params.controlType] :
+      role && role !== '通用' ? role : '参考图 ' + (i + 1)
+    reference(pin == null ? label : label + ' · 帧 ' + pin, file)
+  })
+  return references
+}
+
+export function artworkParams(request: GenerationRequest, result: EngineRunResult, index: number) {
+  const params = { ...request, ...result.applied, batchCount: 1 }
+  const references = artworkReferences(params)
+  const models = [params.diffusionFile, params.textEncoderFile, params.vaeFile, params.mmprojFile, ...(result.models || [])]
+    .filter((name): name is string => !!name)
+  // sd.cpp 43c763e generation.cpp 为原生批次中的每张图使用 base_seed + i。
+  const seed = result.applied?.seed
+  params.seed = seed && seed > 0 && (!index || request.engine === 'krea2') ? seed + index : undefined
+  const deterministic = isMediaTool(request.mode) && request.mode !== 'tela-seedvr2'
+  const replay: ArtworkVersion['replay'] = models.length && (deterministic || params.seed) ? 'resolved' : 'settings-only'
+  return { params, references, models, replay, output: result.imageSize }
 }
 
 export function getActiveOutputRoot(): string {
@@ -114,7 +159,9 @@ export function allocateVersionDir(): { id: string; dir: string; root: string } 
 
 export function saveArtworkMeta(version: ArtworkVersion): void {
   const dir = path.dirname(version.fullPath)
-  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(version, null, 2), 'utf-8')
+  const temp = path.join(dir, 'meta.json.tmp')
+  fs.writeFileSync(temp, JSON.stringify(version, null, 2), { flush: true })
+  fs.renameSync(temp, path.join(dir, 'meta.json'))
   if (version.mediaType === 'image') {
     void ensureArtworkThumb(version)
   }

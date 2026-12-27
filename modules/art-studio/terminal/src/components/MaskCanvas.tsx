@@ -1,140 +1,294 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { readMask, rememberMask, writeMask } from './maskPixels'
+import './MaskCanvas.css'
+
+export interface MaskRegion {
+  name: string
+  maskPath: string
+  prompt: string
+}
 
 interface MaskCanvasProps {
   imageUrl: string
-  onSaveMask: (dataUrl: string) => Promise<void>
   savedMaskPath?: string
+  savedMaskUrl?: string
+  regions: MaskRegion[]
+  onSelectRegion: (region: MaskRegion) => void
+  onDirtyChange: (blocked: boolean) => void
+  onSaveMask: (dataUrl: string) => Promise<string>
 }
 
-export const MaskCanvas: React.FC<MaskCanvasProps> = ({ imageUrl, onSaveMask, savedMaskPath }) => {
-  const imgRef = useRef<HTMLImageElement | null>(null)
-  const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const [drawing, setDrawing] = useState(false)
-  const [brushSize, setBrushSize] = useState(32)
+const status = {
+  loading: '载入中…',
+  empty: '请涂抹重绘区',
+  ready: '蒙版已就绪',
+  dirty: '未保存，暂不能提交',
+  saving: '保存蒙版中…',
+  failed: '载入失败'
+}
+
+function pixels(ctx: CanvasRenderingContext2D) {
+  return ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height)
+}
+
+function drawMask(ctx: CanvasRenderingContext2D, values: Uint8Array, target: 'overlay' | 'png') {
+  const frame = ctx.createImageData(ctx.canvas.width, ctx.canvas.height)
+  writeMask(frame.data, values, target)
+  ctx.putImageData(frame, 0, 0)
+}
+
+export const MaskCanvas: React.FC<MaskCanvasProps> = ({
+  imageUrl, savedMaskPath, savedMaskUrl, regions, onSelectRegion, onDirtyChange, onSaveMask
+}) => {
+  const imgRef = useRef<HTMLImageElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const stroke = useRef<{ id: number; x: number; y: number } | null>(null)
+  const history = useRef<Uint8Array[]>([])
+  const revision = useRef(0)
+  const selected = regions.find((item) => item.maskPath === savedMaskPath)
+  const [phase, setPhase] = useState<keyof typeof status>('loading')
+  const [error, setError] = useState('')
+  const [name, setName] = useState('')
+  const [prompt, setPrompt] = useState('')
+  const [reload, setReload] = useState(0)
   const [eraser, setEraser] = useState(false)
-  const [saving, setSaving] = useState(false)
+  const [brushSize, setBrushSize] = useState(32)
+  const [feather, setFeather] = useState(6)
+  const [canUndo, setCanUndo] = useState(false)
+  const busy = phase === 'loading' || phase === 'saving'
+  const disabled = busy || phase === 'failed'
+  const modified = phase === 'dirty' || phase === 'saving'
+
+  useLayoutEffect(() => {
+    onDirtyChange(phase !== 'ready')
+  }, [phase, onDirtyChange])
 
   useEffect(() => {
-    const img = imgRef.current
-    const canvas = canvasRef.current
-    if (!img || !canvas) return
-    const syncSize = () => {
-      canvas.width = img.naturalWidth || 512
-      canvas.height = img.naturalHeight || 512
+    if (!modified) return
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = true
     }
-    if (img.complete) syncSize()
-    else img.onload = syncSize
-  }, [imageUrl])
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [modified])
 
-  const getCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  useLayoutEffect(() => {
+    const current = ++revision.current
+    const img = imgRef.current!
     const canvas = canvasRef.current!
-    const rect = canvas.getBoundingClientRect()
-    return {
-      x: ((e.clientX - rect.left) / rect.width) * canvas.width,
-      y: ((e.clientY - rect.top) / rect.height) * canvas.height
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+    setPhase('loading')
+    setError('')
+    setName(selected?.name || (savedMaskPath ? '选区 1' : ''))
+    setPrompt(selected?.prompt || '')
+    history.current = []
+    setCanUndo(false)
+    stroke.current = null
+    canvas.width = 0
+
+    async function load() {
+      await img.decode().catch(() => { throw new Error('底图读取失败，请更换底图。') })
+      if (current !== revision.current) return
+      canvas.width = img.naturalWidth
+      canvas.height = img.naturalHeight
+      if (!savedMaskPath) return setPhase('empty')
+      if (!savedMaskUrl) throw new Error('找不到已保存的蒙版。')
+      const mask = new Image()
+      mask.src = savedMaskUrl
+      await mask.decode().catch(() => { throw new Error('蒙版读取失败，请重载或新建选区。') })
+      if (current !== revision.current) return
+      if (mask.naturalWidth !== canvas.width || mask.naturalHeight !== canvas.height) {
+        throw new Error('蒙版与底图尺寸不同，请在当前底图上新建选区。')
+      }
+      ctx.drawImage(mask, 0, 0)
+      const values = readMask(pixels(ctx).data, 'png')
+      if (!values.some(Boolean)) throw new Error('已保存的蒙版为空，请新建选区。')
+      drawMask(ctx, values, 'overlay')
+      setPhase('ready')
     }
+
+    void load().catch((e) => {
+      if (current !== revision.current) return
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+      setPhase('failed')
+      setError(e.message)
+    })
+    return () => { revision.current++ }
+  }, [imageUrl, savedMaskPath, savedMaskUrl, selected?.name, selected?.prompt, reload])
+
+  const edit = () => {
+    setError('')
+    setPhase('dirty')
   }
 
-  const drawAt = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current
-    if (!canvas) return
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
-    const { x, y } = getCoords(e)
+  const context = () => canvasRef.current!.getContext('2d')!
+  const beginEdit = () => {
+    const ctx = context()
+    rememberMask(history.current, readMask(pixels(ctx).data, 'overlay'))
+    setCanUndo(true)
+    edit()
+    return ctx
+  }
+
+  const undo = () => {
+    const values = history.current.pop()
+    if (!values) return
+    drawMask(context(), values, 'overlay')
+    setCanUndo(history.current.length > 0)
+    edit()
+  }
+
+  const apply = (action: 'clear' | 'invert' | 'feather') => {
+    const ctx = beginEdit()
+    const { canvas } = ctx
     ctx.save()
-    ctx.globalCompositeOperation = eraser ? 'destination-out' : 'source-over'
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)'
-    ctx.beginPath()
-    ctx.arc(x, y, brushSize, 0, Math.PI * 2)
-    ctx.fill()
+    if (action === 'clear') {
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+    } else if (action === 'invert') {
+      ctx.globalCompositeOperation = 'xor'
+      ctx.fillStyle = '#00c8ff'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+    } else {
+      ctx.filter = `blur(${feather}px)`
+      ctx.globalCompositeOperation = 'copy'
+      ctx.drawImage(canvas, 0, 0)
+    }
     ctx.restore()
   }
 
-  const handleClear = () => {
-    const canvas = canvasRef.current
-    if (!canvas) return
-    const ctx = canvas.getContext('2d')
-    ctx?.clearRect(0, 0, canvas.width, canvas.height)
+  const draw = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const start = event.type === 'pointerdown'
+    const previous = stroke.current
+    if (disabled || (start ? previous || event.button !== 0 : previous?.id !== event.pointerId)) return
+    const rect = event.currentTarget.getBoundingClientRect()
+    const x = (event.clientX - rect.left) * event.currentTarget.width / rect.width
+    const y = (event.clientY - rect.top) * event.currentTarget.height / rect.height
+    const ctx = start ? beginEdit() : context()
+    ctx.save()
+    ctx.globalCompositeOperation = eraser ? 'destination-out' : 'source-over'
+    ctx.fillStyle = ctx.strokeStyle = '#00c8ff'
+    ctx.beginPath()
+    if (previous) {
+      ctx.lineCap = 'round'
+      ctx.lineWidth = brushSize * 2
+      ctx.moveTo(previous.x, previous.y)
+      ctx.lineTo(x, y)
+      ctx.stroke()
+    } else {
+      event.currentTarget.setPointerCapture(event.pointerId)
+      ctx.arc(x, y, brushSize, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    ctx.restore()
+    stroke.current = { id: event.pointerId, x, y }
   }
 
-  const handleExport = async () => {
-    const canvas = canvasRef.current
-    if (!canvas) return
-    setSaving(true)
+  const stopDrawing = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (stroke.current?.id === event.pointerId) stroke.current = null
+  }
+
+  const select = (region?: MaskRegion) => {
+    if (modified && !window.confirm('当前选区的改动尚未保存，确定放弃这些改动吗？')) return
+    if (region || !canvasRef.current?.width) {
+      if (region) onSelectRegion(region)
+      setReload((n) => n + 1)
+      return
+    }
+    const ctx = context()
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height)
+    history.current = []
+    setCanUndo(false)
+    setName('')
+    setPrompt('')
+    setError('')
+    setPhase('empty')
+  }
+
+  const save = async () => {
+    const current = revision.current
+    setPhase('saving')
     try {
-      // Export binary mask: black background (keep), white strokes (inpaint)
+      const ctx = context()
+      const values = readMask(pixels(ctx).data, 'overlay')
+      if (!values.some(Boolean)) throw new Error('蒙版为空，请先涂抹重绘区域。')
       const out = document.createElement('canvas')
-      out.width = canvas.width
-      out.height = canvas.height
-      const octx = out.getContext('2d')!
-      octx.fillStyle = '#000000'
-      octx.fillRect(0, 0, out.width, out.height)
-      const src = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height)
-      const dst = octx.getImageData(0, 0, out.width, out.height)
-      for (let i = 0; i < src.data.length; i += 4) {
-        if (src.data[i + 3] > 20) {
-          dst.data[i] = 255
-          dst.data[i + 1] = 255
-          dst.data[i + 2] = 255
-          dst.data[i + 3] = 255
-        }
+      out.width = ctx.canvas.width
+      out.height = ctx.canvas.height
+      drawMask(out.getContext('2d')!, values, 'png')
+      let index = regions.length + 1
+      while (regions.some((item) => item.name === `选区 ${index}`)) index++
+      const label = name.trim() || `选区 ${index}`
+      if (regions.some((item) => item.name === label && item.maskPath !== savedMaskPath)) {
+        throw new Error('选区名称已被使用，请换一个名称。')
       }
-      octx.putImageData(dst, 0, 0)
-      await onSaveMask(out.toDataURL('image/png'))
-    } finally {
-      setSaving(false)
+      const maskPath = await onSaveMask(out.toDataURL('image/png'))
+      if (revision.current !== current) return
+      onSelectRegion({ maskPath, name: label, prompt: prompt.trim() })
+      setReload((n) => n + 1)
+    } catch (e) {
+      if (revision.current !== current) return
+      setPhase('dirty')
+      setError(e instanceof Error ? e.message : String(e))
     }
   }
 
   return (
-    <div style={{ marginTop: 10 }}>
-      <div className="actions-bar" style={{ marginTop: 0, marginBottom: 8 }}>
-        <button type="button" className={`btn btn-sm ${!eraser ? 'btn-primary' : ''}`} onClick={() => setEraser(false)}>
-          涂抹重绘区（白）
-        </button>
-        <button type="button" className={`btn btn-sm ${eraser ? 'btn-primary' : ''}`} onClick={() => setEraser(true)}>
-          橡皮擦
-        </button>
-        <label style={{ fontSize: 12, color: 'var(--text-dim)', display: 'flex', alignItems: 'center', gap: 6 }}>
-          笔刷 {brushSize}px
-          <input type="range" min={8} max={120} value={brushSize} onChange={(e) => setBrushSize(Number(e.target.value))} />
+    <div className="mask-editor">
+      <div className="actions-bar">
+        {regions.map((region) => (
+          <button type="button" key={region.maskPath} className="btn btn-sm mask-region" disabled={busy}
+            aria-pressed={phase === 'ready' && region.maskPath === savedMaskPath}
+            title={region.prompt || region.name} onClick={() => select(region)}>
+            {region.name}
+          </button>
+        ))}
+        <button type="button" className="btn btn-sm" disabled={busy || !canvasRef.current?.width}
+          onClick={() => select()}>＋ 新选区</button>
+        {savedMaskPath && <button type="button" className="btn btn-sm" disabled={busy}
+          onClick={() => select(selected || { maskPath: savedMaskPath, name: '选区 1', prompt: '' })}>重载已保存蒙版</button>}
+      </div>
+      <div className="actions-bar">
+        <button type="button" className={`btn btn-sm ${!eraser ? 'btn-primary' : ''}`} disabled={disabled}
+          aria-pressed={!eraser} onClick={() => setEraser(false)}>涂抹重绘区</button>
+        <button type="button" className={`btn btn-sm ${eraser ? 'btn-primary' : ''}`} disabled={disabled}
+          aria-pressed={eraser} onClick={() => setEraser(true)}>橡皮擦</button>
+        <label>笔刷半径 {brushSize}px
+          <input type="range" min={1} max={120} value={brushSize} disabled={disabled}
+            onChange={(e) => setBrushSize(Number(e.target.value))} />
         </label>
-        <button type="button" className="btn btn-sm" onClick={handleClear}>
-          清空
-        </button>
-        <button type="button" className="btn btn-sm btn-primary" disabled={saving} onClick={handleExport}>
-          {saving ? '保存蒙版中...' : '保存为本次重绘蒙版'}
-        </button>
-        {savedMaskPath && <span className="badge badge-ok">蒙版已就绪</span>}
+        <button type="button" className="btn btn-sm" disabled={disabled || !canUndo} onClick={undo}>撤销</button>
+        <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => apply('invert')}>反选</button>
+        <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => apply('clear')}>清空</button>
+        <label>羽化 {feather}px
+          <input type="range" min={1} max={64} value={feather} disabled={disabled}
+            onChange={(e) => setFeather(Number(e.target.value))} />
+        </label>
+        <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => apply('feather')}>应用羽化</button>
       </div>
       <div className="mask-canvas-wrap">
-        <img
-          ref={imgRef}
-          src={imageUrl}
-          alt="底图"
-          style={{ display: 'block', maxWidth: '100%', maxHeight: 340, userSelect: 'none', pointerEvents: 'none' }}
-        />
-        <canvas
-          ref={canvasRef}
-          style={{
-            position: 'absolute',
-            inset: 0,
-            width: '100%',
-            height: '100%',
-            cursor: 'crosshair',
-            touchAction: 'none'
-          }}
-          onPointerDown={(e) => {
-            e.currentTarget.setPointerCapture(e.pointerId)
-            setDrawing(true)
-            drawAt(e)
-          }}
-          onPointerMove={(e) => {
-            if (drawing) drawAt(e)
-          }}
-          onPointerUp={() => setDrawing(false)}
-          onPointerCancel={() => setDrawing(false)}
-        />
+        <img ref={imgRef} src={imageUrl} alt="底图" />
+        <canvas ref={canvasRef} aria-label="重绘区域，蓝色表示选中" aria-disabled={disabled}
+          onPointerDown={draw} onPointerMove={draw} onPointerUp={stopDrawing}
+          onPointerCancel={stopDrawing} onLostPointerCapture={stopDrawing} />
+      </div>
+      <p className="card-sub">蓝色区域将被重绘。每次使用一个选区，选区提示词会与主提示词一起生效。</p>
+      <div className="mask-fields">
+        <label>选区名称
+          <input className="input" value={name} disabled={disabled} placeholder="如：外套"
+            onChange={(e) => { setName(e.target.value); edit() }} />
+        </label>
+        <label>选区提示词
+          <input className="input" value={prompt} disabled={disabled} placeholder="如：改成白色亚麻面料"
+            onChange={(e) => { setPrompt(e.target.value); edit() }} />
+        </label>
+      </div>
+      <div className="actions-bar">
+        <button type="button" className="btn btn-sm btn-primary" disabled={phase !== 'dirty'} onClick={save}>
+          保存为本次重绘蒙版
+        </button>
+        <span role="status" className={`badge ${phase === 'ready' ? 'badge-ok' : 'badge-warn'}`}>{status[phase]}</span>
+        {error && <span role="alert">{error}</span>}
       </div>
     </div>
   )

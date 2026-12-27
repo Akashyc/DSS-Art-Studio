@@ -441,7 +441,7 @@ class DownloadManager extends EventEmitter {
 
     for (let i = 0; i < entry.files.length; i++) {
       const file = entry.files[i]
-      const status = inspectCatalogFile(file)
+      const status = await inspectCatalogFile(file)
       if (status.installed) {
         continue
       }
@@ -522,7 +522,7 @@ class DownloadManager extends EventEmitter {
 
       this.setState(entry.id, { status: 'verifying', speedBytesPerSec: 0 })
       if (file.sha256) {
-        const digest = computeFileSha256Cached(partPath)
+        const digest = await computeFileSha256Cached(partPath)
         if (digest.toLowerCase() !== file.sha256.toLowerCase()) {
           fs.rmSync(partPath, { force: true })
           throw new Error(`${file.filename} 下载完成但 SHA-256 校验失败，已清理临时文件。`)

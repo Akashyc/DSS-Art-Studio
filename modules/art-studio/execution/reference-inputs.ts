@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { RUNTIME_ROOT } from '../config.js'
 import { CONTROL_LORAS } from '../rules/catalog.js'
-import { isMossEditLora, kreaReferencePlan, MOSS_EDIT_LORA, mossEditFile, mossPortraitPair, withMossEdit } from '../rules/media-modes.js'
+import { isMossEditLora, kreaIdentityPair, kreaReferencePlan, MOSS_EDIT_LORA, mossEditFile, mossPortraitPair, withMossEdit } from '../rules/media-modes.js'
 import { assertDataFile, assertInsideRoot, assertModelFile, findEngineBinary, ValidationError, type GenerationRequest } from '../rules/validator.js'
 import { scanLocalModels } from './assets.js'
 
@@ -36,9 +36,6 @@ export function resolveLoras(request: GenerationRequest): GenerationRequest {
     seen.add(key)
   }
   if (mossPortraitPair(request)) {
-    if (!path.relative(request.refPaths![0], request.refPaths![1])) {
-      throw new ValidationError('原图与人设图不能使用同一文件。')
-    }
     const server = findEngineBinary('moss', 'moss-server.exe')
     const stat = server && fs.statSync(assertInsideRoot(server, RUNTIME_ROOT, 'moss-server.exe'), { throwIfNoEntry: false })
     if (!stat || !stat.isFile() || !stat.size) {
@@ -48,10 +45,36 @@ export function resolveLoras(request: GenerationRequest): GenerationRequest {
   return loras.length ? { ...request, loras } : request
 }
 
+// 两次上传同一张图会取得不同路径。只比较已核准、大小一致的双图。
+export function checkPortraitFiles(request: GenerationRequest, paths: string[]) {
+  if (!kreaIdentityPair(request) && !mossPortraitPair(request)) return
+  if (!path.relative(paths[0], paths[1])) throw new ValidationError('原图与人设图不能使用同一文件。')
+  const size = fs.statSync(paths[0]).size
+  if (size !== fs.statSync(paths[1]).size) return
+  const files: number[] = []
+  try {
+    for (const file of paths) files.push(fs.openSync(file, 'r'))
+    const [a, b] = files.map(() => Buffer.allocUnsafe(65536))
+    for (let i = 0; i < size; i += a.length) {
+      const n = Math.min(size - i, a.length)
+      if (fs.readSync(files[0], a, 0, n, i) !== n || fs.readSync(files[1], b, 0, n, i) !== n) {
+        throw new ValidationError('读取参考图失败，请重新选择。')
+      }
+      if (!a.subarray(0, n).equals(b.subarray(0, n))) return
+    }
+    throw new ValidationError('原图与人设图内容相同，请换一张图片。')
+  } finally {
+    files.forEach(fd => fs.closeSync(fd))
+  }
+}
+
 export function prepareInputs(request: GenerationRequest): GenerationRequest {
-  request.refPaths?.forEach((file, i) => {
+  const paths = request.refPaths?.map((file, i) => {
     const label = '参考图 ' + (i + 1) + '（' + (request.refRoles?.[i] || '通用') + '）'
-    if (!fs.statSync(assertDataFile(file, label)).size) throw new ValidationError(label + ' 文件为空。')
+    const full = assertDataFile(file, label)
+    if (!fs.statSync(full).size) throw new ValidationError(label + ' 文件为空。')
+    return full
   })
+  if (paths) checkPortraitFiles(request, paths)
   return resolveLoras(request)
 }

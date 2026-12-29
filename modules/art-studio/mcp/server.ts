@@ -54,6 +54,7 @@ const TOOLS = [
         cfg: { type: 'number', description: '提示词引导强度' },
         denoise: { type: 'number', description: '图生图或局部重绘的重绘幅度' },
         batchCount: { type: 'integer', minimum: 1, maximum: 8 },
+        accelerate8Gb: { type: 'boolean', description: '可选 8 GB 单张文生图加速，最多 1024² 像素。Krea2 Turbo 推荐搭配 8 步 CFG 1 无 LoRA，或 MOSS SFT 4 步 CFG 1 仅配四步 LoRA 强度 1。MOSS 需更多系统内存，Krea2 构图可能改变。' },
         referenceMaxEdge: { type: 'integer', description: 'MOSS 参考图解析长边，默认 1024。双图复刻时只调整原图，人设图单独提取外观。' },
         seed: { type: 'number', description: '随机种子（0 为随机）' },
         frames: { type: 'number', description: 'H3 生成或编辑的帧数，如 73≈3 秒' },
@@ -145,12 +146,13 @@ function taskReport(task: StudioTask) {
   const materials = versions.length ? {
     phase: '已入库',
     versions: versions.map((v) => ({
-      id: v.id, mode: v.mode, references: v.references, sourceNames: v.params.refSourceNames, loras: v.params.loras
+      id: v.id, mode: v.mode, references: v.references, sourceNames: v.params.refSourceNames, loras: v.params.loras,
+      accelerate8Gb: v.params.accelerate8Gb
     }))
   } : {
     phase: task.request.dryRun ? '预检参数，未生成' : '提交参数，尚无成品',
     mode: task.request.mode, references: artworkReferences(task.request), loras: task.request.loras || [],
-    sourceNames: task.request.refSourceNames
+    sourceNames: task.request.refSourceNames, accelerate8Gb: task.request.accelerate8Gb
   }
   return { materials, ...task }
 }
@@ -179,9 +181,11 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
     const unknown = Object.keys(args).filter((key) => !Object.hasOwn(fields, key))
     if (unknown.length) throw new Error('工坊无法使用这些参数：' + unknown.join('、') + '。参考图请用 refPaths 和 refRoles，LoRA 请用 loras。')
     const plan = planDrawing(args)
-    if (kreaIdentityEdit(plan)) {
-      const health = await callStudio('/api/health') as { drawingFeatures?: { kreaIdentity?: boolean } }
-      if (!health.drawingFeatures?.kreaIdentity) throw new Error('当前服务尚未加载 Krea2 身份编辑，请重启工坊服务。')
+    const feature = kreaIdentityEdit(plan) ? 'kreaIdentity' : plan.accelerate8Gb ? 'accelerate8Gb' : undefined
+    if (feature) {
+      const health = await callStudio('/api/health') as { drawingFeatures?: Record<string, boolean> }
+      if (!health.drawingFeatures?.[feature]) throw new Error('当前服务尚未加载' +
+        (feature === 'kreaIdentity' ? ' Krea2 身份编辑' : ' 8 GB 加速') + '，请重启工坊服务。')
     }
     const request = await importReferences(plan, BASE_URL)
     const task = await callStudio('/api/tasks', 'POST', request) as StudioTask

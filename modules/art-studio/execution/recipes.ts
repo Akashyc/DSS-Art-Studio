@@ -11,6 +11,7 @@ export interface StudioRecipe {
   engine: EngineId
   mode: TaskMode
   presetId?: string
+  accelerate8Gb?: boolean
   diffusionFile?: string
   textEncoderFile?: string
   vaeFile?: string

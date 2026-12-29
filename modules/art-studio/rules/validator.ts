@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DATA_ROOT, ENGINE_DIRS, MODEL_DIRS, RUNTIME_ROOT, type EngineId } from '../config.js'
 import type { HardwareProfile } from './hardware.js'
-import { CONTROL_LABELS, REF_ROLES, controlConflict, h3FrameCount, isMediaTool, kreaIdentityEdit, referenceNumbers, type ReferenceRole, TASK_MODES, type TaskMode, type ControlType } from './media-modes.js'
+import { CONTROL_LABELS, REF_ROLES, accelerationIssue, controlConflict, h3FrameCount, isKreaReferenceLora, isMediaTool, isMossEditLora, kreaIdentityEdit, referenceNumbers, type ReferenceRole, TASK_MODES, type TaskMode, type ControlType } from './media-modes.js'
 
 export class ValidationError extends Error {
   constructor(message: string) {
@@ -104,6 +104,7 @@ export interface GenerationRequest {
   seed?: number
   /** 单次连续生成张数（1–8，默认 1） */
   batchCount?: number
+  accelerate8Gb?: boolean
   /** MOSS 参考图最大边长（512 / 768 / 1024，默认 1024） */
   referenceMaxEdge?: number
   frames?: number
@@ -188,7 +189,7 @@ export function validateGenerationRequest(req: GenerationRequest, profile: Hardw
       throw new ValidationError('请在参考图中指定场景与角色，身份编辑会自动填写图像标记。')
     }
     if (refs.length === 2 && !path.relative(refs[0], refs[1])) throw new ValidationError('原图与人设图不能使用同一文件。')
-    const numbers = typeof req.prompt === 'string' ? referenceNumbers(req.prompt) : []
+    const numbers = referenceNumbers(req.prompt)
     if (numbers.some(n => n > refs.length)) throw new ValidationError('提示词中的图号超过了实际上传的参考图数量。')
     if (refs.length === 2 && req.refRoles![0] === '角色' && numbers.length) {
       throw new ValidationError('提示词包含图号，请把原图放第一位、人设图放第二位，并核对图号。')
@@ -212,7 +213,15 @@ export function validateGenerationRequest(req: GenerationRequest, profile: Hardw
       if (!Number.isFinite(l.strength) || l.strength < -2 || l.strength > 3) {
         throw new ValidationError(`LoRA ${l.file} 强度应在 -2.0 到 3.0 之间。`)
       }
+      if (req.mode.endsWith('-txt2img') && (isMossEditLora(l.file) || isKreaReferenceLora(l.file))) {
+        throw new ValidationError('使用参考适配器却没有图片，请提交真实参考图及用途。')
+      }
     }
+  }
+  if (req.accelerate8Gb !== undefined && typeof req.accelerate8Gb !== 'boolean') throw new ValidationError('8 GB 加速开关须为布尔值。')
+  if (req.accelerate8Gb) {
+    const issue = accelerationIssue(req, profile.vramGb)
+    if (issue) throw new ValidationError(issue)
   }
   if ((req.mode === 'krea2-ref' && refs.length > 2) || (req.engine === 'tela' && refs.length > 4)) {
     throw new ValidationError('参考图过多，请先确定角色与姿势，再另用一次局部重绘处理服饰或背景。')

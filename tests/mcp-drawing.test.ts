@@ -6,8 +6,10 @@ import { it } from 'node:test'
 import { DATA_ROOT, ENGINE_DIRS, MODEL_DIRS, PROJECT_ROOT } from '../modules/art-studio/config.js'
 import { planDrawing, importReferences } from '../modules/art-studio/mcp/drawing.js'
 import { CONTROL_LORAS, KREA_IDENTITY, KREA_STYLE } from '../modules/art-studio/rules/catalog.js'
+import { loadActiveHardwareProfile } from '../modules/art-studio/rules/hardware.js'
 import { kreaIdentityEdit, kreaIdentityPair, kreaReferencePlan, MOSS_EDIT_LORA, referenceNumbers } from '../modules/art-studio/rules/media-modes.js'
-import { resolveLoras } from '../modules/art-studio/execution/reference-inputs.js'
+import { validateGenerationRequest, type GenerationRequest } from '../modules/art-studio/rules/validator.js'
+import { prepareInputs, resolveLoras } from '../modules/art-studio/execution/reference-inputs.js'
 
 assert.equal(PROJECT_ROOT, process.env.DSS_ART_TEST_ROOT)
 const refPaths = ['source.png', 'character.png'].map((name) => path.join(DATA_ROOT, name))
@@ -81,6 +83,30 @@ it('Krea2 明确指定身份复刻才走双图身份编辑，画风和控制沿�
   assert.deepEqual(resolveLoras({ ...req, refRoles: ['通用', '通用'], loras: [manual] }).loras, [manual])
 })
 
+it('英文图号按原顺序核对，反序不替换图号，缺图不提交', () => {
+  const prompt = 'Use the first image for the character and the SECOND picture for the scene.'
+  assert.deepEqual(referenceNumbers(prompt + ' 第三张，4th reference photo'), [1, 2, 3, 4])
+  assert.deepEqual(referenceNumbers('画一张图，保持构图一致。First light, second thoughts.'), [])
+  const reversed = { ...pair, prompt, refRoles: ['角色', '通用'], refPaths: [...refPaths].reverse() }
+  assert.throws(() => planDrawing(reversed), /图号/)
+  assert.throws(() => planDrawing({ ...reversed, engine: 'krea2' }), /图号/)
+  const req = planDrawing({ engine: 'krea2', ...pair, prompt: 'Use the second image for the character.' })
+  assert.equal(req.prompt, 'Use the second image for the character.')
+  const single = { ...req, refRoles: ['角色' as const], refPaths: [refPaths[1]] }
+  assert.throws(() => planDrawing(single), /只收到 1 张/)
+  assert.throws(() => validateGenerationRequest(single, loadActiveHardwareProfile()), /图号/)
+})
+
+it('回放切回文生图，服务端与 MCP 一致拦截残留的参考适配器', () => {
+  const profile = loadActiveHardwareProfile()
+  for (const file of [KREA_IDENTITY, 'people/krea2_identity_edit_v2.safetensors', KREA_STYLE, MOSS_EDIT_LORA]) {
+    const engine = file === MOSS_EDIT_LORA ? 'moss' : 'krea2'
+    const req = { engine, mode: `${engine}-txt2img`, prompt: '画一张图', loras: [{ file, strength: 0.9 }] } satisfies GenerationRequest
+    assert.throws(() => validateGenerationRequest(req, profile), /参考适配器却没有图片/)
+    assert.throws(() => planDrawing(req), /参考适配器却没有图片/)
+  }
+})
+
 it('网页预览和入队按角色或画风补权重，手选保留强度，缺失或重名不串用', () => {
   const files = [{ filename: KREA_IDENTITY }, { filename: KREA_STYLE }]
   const extra = { file: 'grade.safetensors', strength: 0.43 }
@@ -143,6 +169,10 @@ it('只向本机导入明确指定的静态图，先检查所有文件，缺图�
   const req = planDrawing({ ...pair, refPaths: [source, second] })
   assert.throws(() => planDrawing({ engine: 'krea2', prompt: '雨夜', refPaths: [source, second], refRoles: ['角色', '画风'] }), /MOSS/)
   await assert.rejects(importReferences(req, local), /角色.*不存在/)
+  fs.writeFileSync(second, fs.readFileSync(source))
+  await assert.rejects(importReferences(req, local), /内容相同/)
+  fs.writeFileSync(refPaths[0], fs.readFileSync(refPaths[1]))
+  assert.throws(() => prepareInputs({ ...req, engine: 'krea2', mode: 'krea2-ref', refPaths }), /内容相同/)
   fs.writeFileSync(second, 'not an image')
   await assert.rejects(importReferences(req, local), /格式不符/)
   await assert.rejects(importReferences(req, 'https://example.invalid'), /本机/)

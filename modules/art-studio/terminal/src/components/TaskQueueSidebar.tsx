@@ -120,6 +120,7 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
                   <div className="task-title-wrap">
                     <div className="task-title">
                       {mediaTitle(t.request.mode, t.request.controlType) || (t.request.refinePrompt ? 'Krea2 → MOSS 精修' : `${t.request.engine.toUpperCase()} · ${t.request.mode}`)} {t.request.dryRun ? '(预检)' : ''}
+                      {t.request.accelerate8Gb === true && ' · 8 GB 加速'}
                     </div>
                     <div className="task-prompt" title={t.request.prompt}>
                       {t.request.prompt || t.id}

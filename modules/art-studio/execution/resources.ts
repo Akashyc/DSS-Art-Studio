@@ -4,7 +4,7 @@ import os from 'node:os'
 import { promisify } from 'node:util'
 import { DATA_ROOT, DERIVED_ROOT } from '../config.js'
 import type { HardwareProfile } from '../rules/hardware.js'
-import { h3FrameCount } from '../rules/media-modes.js'
+import { h3FrameCount, kreaIdentityEdit } from '../rules/media-modes.js'
 import type { GenerationRequest } from '../rules/validator.js'
 
 const execFileAsync = promisify(execFile)
@@ -32,7 +32,12 @@ export function checkResources(res: SystemResources, profile: HardwareProfile, r
   // 分镜依次生成，按最长一段估算画面内存，按整片预留暂存空间。
   const frames = request.shots?.map(shot => h3FrameCount(shot.frames)) ?? [h3FrameCount(request.frames ?? profile.tela.defaultVideoFrames)]
   const perFrame = video ? 8 * pixels / 1024 ** 3 : 0
-  const commit = (cpu || warm ? 0.25 : profile.minFreeVramMiB / 1024) + perFrame * Math.max(...frames)
+  // 独立推理进程无法复用常驻显存。按本机 1024² 的峰值预留专用显存和系统提交量。
+  const budget = kreaIdentityEdit(request) ? { vram: 5500, commit: 20 }
+    : request.accelerate8Gb ? (request.engine === 'krea2' ? { vram: 4800, commit: 9 } : { vram: 3328, commit: 8 })
+    : undefined
+  const vram = budget?.vram ?? profile.minFreeVramMiB
+  const commit = budget?.commit ?? ((cpu || warm ? 0.25 : vram / 1024) + perFrame * Math.max(...frames))
   const disk = profile.minFreeDiskGiB + perFrame * frames.reduce((sum, n) => sum + n, 0)
   const issues: string[] = []
   const unknown: string[] = []
@@ -40,13 +45,14 @@ export function checkResources(res: SystemResources, profile: HardwareProfile, r
   else if (res.diskFreeGiB < disk) issues.push(`暂存磁盘剩余 ${res.diskFreeGiB} GiB，建议至少 ${disk.toFixed(1)} GiB`)
   if (res.commitFreeGiB === null) unknown.push('系统可提交内存')
   else if (res.commitFreeGiB < commit) issues.push(`系统可提交内存剩余 ${res.commitFreeGiB} GiB，建议至少 ${commit.toFixed(1)} GiB`)
-  if (!cpu && !warm) {
+  if (!cpu && (!warm || budget)) {
     if (!res.gpuAvailable) unknown.push('显存')
-    else if (res.vramFreeMiB < profile.minFreeVramMiB) {
-      issues.push(`空闲显存 ${res.vramFreeMiB} MiB，建议至少 ${profile.minFreeVramMiB} MiB`)
+    else if (res.vramFreeMiB < vram) {
+      issues.push(`空闲显存 ${res.vramFreeMiB} MiB，建议至少 ${vram} MiB`)
     }
   }
-  if (issues.length) throw new Error(issues.join('，') + '。请等待资源释放后重试' + (video ? '，或缩短片段重新提交。' : '。'))
+  if (issues.length) throw new Error(issues.join('，') + '。请等待资源释放后重试' +
+    (request.accelerate8Gb && request.engine === 'moss' ? '，也可取消 8 GB 加速，按常规档重新预检。' : video ? '，或缩短片段重新提交。' : '。'))
   return unknown.length ? '未能读取' + unknown.join('、') + '，请核实剩余资源。' : ''
 }
 

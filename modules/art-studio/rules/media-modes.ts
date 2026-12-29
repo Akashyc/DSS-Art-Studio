@@ -13,8 +13,10 @@ export type ReferenceRole = typeof REF_ROLES[number]
 
 export function referenceNumbers(prompt: string): number[] {
   if (typeof prompt !== 'string') return []
-  const matches = prompt.matchAll(/(?:(?<!构)图(?:片)?\s*|第(?=[一二三四1-4]张)|\b(?:Picture|Image)\s*)([一二三四1-4])(?!\d|致|样)/gi)
-  return Array.from(matches, ([, n]) => Number(n) || '一二三四'.indexOf(n) + 1)
+  const matches = prompt.matchAll(/(?:(?<!构)图(?:片)?\s*|第(?=[一二三四1-4]张)|\b(?:picture|image|photo)\s*)([一二三四1-4])(?!\d|致|样)|\b(first|second|third|fourth|1st|2nd|3rd|4th)\s+(?:reference\s+)?(?:picture|image|photo)\b/gi)
+  return Array.from(matches, ([, n, ordinal]) => n
+    ? Number(n) || '一二三四'.indexOf(n) + 1
+    : Number(ordinal[0]) || ['first', 'second', 'third', 'fourth'].indexOf(ordinal.toLowerCase()) + 1)
 }
 
 interface ReferenceInput {
@@ -111,6 +113,39 @@ export function kreaReferencePlan({ refRoles: roles = [], loras: selected = [], 
 }
 
 export const MOSS_EDIT_LORA = 'moss_image_edit_lora_rank_64_bf16.safetensors'
+export const MOSS_FOUR_STEP = 'moss_image_sft_4_steps_lora_v2_600_avg_rank_72_bf16.safetensors'
+export const KREA_TURBO = {
+  diffusionFile: 'krea2_turbo_int8_convrot.safetensors',
+  textEncoderFile: 'qwen3vl_4b_fp8_scaled.safetensors',
+  vaeFile: 'wan_2.1_vae.safetensors'
+}
+export const MOSS_SFT = {
+  diffusionFile: 'moss_image_sft_int8_convrot.safetensors',
+  textEncoderFile: 'qwen3.5_9b_w4a8_gptq.safetensors',
+  vaeFile: 'flux2-vae.safetensors'
+}
+
+export function accelerationIssue(req: Partial<typeof KREA_TURBO> & {
+  mode: string; steps?: number; cfg?: number; width?: number; height?: number
+  batchCount?: number; loras?: readonly ReferenceLora[]
+}, vramGb: number): string {
+  const krea = req.mode === 'krea2-txt2img'
+  if (vramGb !== 8 || (!krea && req.mode !== 'moss-txt2img')) return '8 GB 加速仅适用于 8 GB 档的 Krea2 或 MOSS 文生图。'
+  if ((req.batchCount ?? 1) !== 1 || (req.width ?? 1024) * (req.height ?? 1024) > 1024 * 1024) {
+    return '8 GB 加速请单张出图，总像素不超过 1024 × 1024。'
+  }
+  const stack = krea ? KREA_TURBO : MOSS_SFT
+  const match = (['diffusionFile', 'textEncoderFile', 'vaeFile'] as const).every(key =>
+    !req[key] || (typeof req[key] === 'string' && loraName(req[key]) === stack[key]))
+  const loras = req.loras ?? []
+  if (krea) {
+    return match && (req.steps ?? 8) === 8 && (req.cfg ?? 1) === 1 && !loras.length
+      ? '' : '8 GB 加速需要 Krea2 Turbo 推荐搭配（FP8、Wan 2.1），8 步、CFG 1，不附加 LoRA。'
+  }
+  return match && req.steps === 4 && req.cfg === 1 && loras.length === 1 &&
+    loraName(loras[0].file) === MOSS_FOUR_STEP && loras[0].strength === 1
+    ? '' : '8 GB 加速需要 MOSS SFT 标准搭配、4 步、CFG 1，且只启用强度 1 的 MOSS 四步 LoRA。'
+}
 
 export function isMossEditLora(file: string): boolean {
   const name = loraName(file)

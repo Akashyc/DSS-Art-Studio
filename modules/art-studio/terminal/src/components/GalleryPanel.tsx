@@ -1047,7 +1047,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                         <div className="masonry-overlay-bottom">
                           {item.prompt && <div className="tile-caption">{item.prompt}</div>}
                           <div className="tile-meta-row">
-                            <span className="tile-chip">{mediaTitle(item.mode, item.params.controlType) || item.engine.toUpperCase()}</span>
+                            <span className="tile-chip">{mediaTitle(item.mode, item.params.controlType) || item.engine.toUpperCase()}{item.params.accelerate8Gb === true && ' · 8 GB 加速'}</span>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                               <span>{(item.sizeBytes / 1024 / 1024).toFixed(1)} MB</span>
                               <button

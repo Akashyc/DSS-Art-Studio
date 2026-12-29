@@ -421,7 +421,7 @@ export class SingleGpuQueue extends EventEmitter {
     }
     validateGenerationRequest(request, profile)
     const resident = residentManager.getStatus().activeEngine
-    if (!request.dryRun && resident && (resident !== request.engine || isMediaTool(request.mode) ||
+    if (!request.dryRun && resident && (resident !== request.engine || request.accelerate8Gb || isMediaTool(request.mode) ||
         request.mode === 'tela-video-edit' || request.mode === 'tela-video' || request.refPaths?.length)) {
       ctx.onLog(`[调度] 正在释放 ${resident} 常驻模型的显存…`)
       await residentManager.unloadAll('切换至 ' + request.engine)

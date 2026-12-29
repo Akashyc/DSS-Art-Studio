@@ -351,7 +351,7 @@ export function scanLocalModels(engine: EngineId): EngineLocalModels {
   }
 }
 
-export const drawingFeatures = { kreaIdentity: true }
+export const drawingFeatures = { kreaIdentity: true, accelerate8Gb: true }
 
 export async function getFullAssetInventory() {
   const catalog = await scanCatalog()

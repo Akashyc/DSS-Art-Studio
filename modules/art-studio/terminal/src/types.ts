@@ -86,6 +86,7 @@ export interface StudioRecipe {
   engine: EngineId
   mode: TaskMode
   presetId?: string
+  accelerate8Gb?: boolean
   diffusionFile?: string
   textEncoderFile?: string
   vaeFile?: string
@@ -162,7 +163,7 @@ export interface ProxySettings {
 }
 
 export interface AssetInventoryResponse {
-  drawingFeatures?: { kreaIdentity?: boolean }
+  drawingFeatures?: { kreaIdentity?: boolean; accelerate8Gb?: boolean }
   catalog: AssetStatus[]
   presets: PresetStatus[]
   localModels: Record<EngineId, EngineLocalModels>

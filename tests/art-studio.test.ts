@@ -27,7 +27,7 @@ import { addDatasetImage, applyTriggerToDataset, createDataset, deleteDataset } 
 import { artworkParams, deleteArtworkVersion, getArtworkVersion } from '../modules/art-studio/execution/versions.js'
 import { HARDWARE_PROFILES } from '../modules/art-studio/rules/hardware.js'
 import { CONTROL_LORAS, MEDIA_ASSETS, RECOMMENDED_PRESETS } from '../modules/art-studio/rules/catalog.js'
-import { CONTROL_LABELS, isMediaTool, MOSS_EDIT_LORA, mossEditFile } from '../modules/art-studio/rules/media-modes.js'
+import { CONTROL_LABELS, isMediaTool, MOSS_EDIT_LORA, MOSS_FOUR_STEP, mossEditFile } from '../modules/art-studio/rules/media-modes.js'
 import { mediaSource, verifyVideo, replaceClip, checkVideo, dubClip } from '../modules/art-studio/execution/engines/media.js'
 import type { EngineRunContext } from '../modules/art-studio/execution/engines/types.js'
 import { assertInsideRoot, validateGenerationRequest, ValidationError, renderPrompt, type GenerationRequest } from '../modules/art-studio/rules/validator.js'
@@ -317,7 +317,7 @@ describe('图像视频任务恢复、复现与交付', () => {
     assert.throws(() => missing.retry(result.id), /只能重试/)
   })
 
-  it('常驻批次逐张记录实际种子、默认底模、LoRA 和独立单张配方', async (t) => {
+  function installKreaFixture() {
     for (const file of [
       path.join(ENGINE_DIRS.krea2, 'sd-cli.exe'), path.join(ENGINE_DIRS.krea2, 'sd-server.exe'),
       path.join(MODEL_DIRS.krea2, 'diffusion_models', 'krea2_turbo_int8_convrot.safetensors'),
@@ -327,6 +327,10 @@ describe('图像视频任务恢复、复现与交付', () => {
       fs.mkdirSync(path.dirname(file), { recursive: true })
       fs.writeFileSync(file, 'fixture')
     }
+  }
+
+  it('常驻批次逐张记录实际种子、默认底模、LoRA 和独立单张配方', async (t) => {
+    installKreaFixture()
     saveResidentSettings({ enabled: true, keepKrea2: true })
     t.mock.method(residentManager, 'ensureKrea2Server', async () => ({ baseUrl: 'http://mock.invalid', reused: true }))
     const send = t.mock.method(globalThis, 'fetch', async (_url, body) => {
@@ -345,6 +349,34 @@ describe('图像视频任务恢复、复现与交付', () => {
     assert.ok(output.every((v) => v.params.batchCount === 1 && v.replay === 'resolved'))
     assert.equal(output[2].params.diffusionFile, 'krea2_turbo_int8_convrot.safetensors')
     assert.deepEqual(output[1].params.loras, loras)
+  })
+
+  it('8 GB 加速只接受实测的单张搭配，独立进程不能借常驻绕过预检', async () => {
+    const fast = { ...paint, accelerate8Gb: true, seed: 122912 }
+    const moss: GenerationRequest = { ...fast, engine: 'moss', mode: 'moss-txt2img', steps: 4, cfg: 1,
+      loras: [{ file: 'local/' + MOSS_FOUR_STEP, strength: 1 }] }
+    validateGenerationRequest(fast, vram8g)
+    validateGenerationRequest(moss, vram8g)
+    for (const bad of [{ ...fast, vaeFile: 'alt' }, { ...fast, batchCount: 2 }, { ...fast, width: 1536 },
+      { ...moss, steps: 20 }, { ...moss, loras: [] }, { ...moss, loras: [{ file: MOSS_FOUR_STEP, strength: 0.5 }] }]) {
+      assert.throws(() => validateGenerationRequest(bad, vram8g), /8 GB/)
+    }
+    assert.throws(() => validateGenerationRequest(fast, { ...vram8g, vramGb: 16 }), /8 GB/)
+    assert.throws(() => checkResources({ ...resources, vramFreeMiB: 4000 }, vram8g, fast, true), /显存.*等待/)
+    assert.throws(() => checkResources({ ...resources, commitFreeGiB: 7 }, vram8g, moss, false), /可提交内存.*取消 8 GB/)
+    assert.throws(() => checkResources({ ...resources, commitFreeGiB: 12 }, vram8g,
+      { ...paint, mode: 'krea2-ref', refPaths: ['a.png'], refRoles: ['角色'] }, true), /可提交内存/)
+    installKreaFixture()
+    const preview = (request: GenerationRequest) => krea2Adapter.run({ request: { ...request, dryRun: true },
+      taskId: 'preview', profile: vram8g, tempDir: DATA_ROOT, outputDir: DATA_ROOT,
+      signal: new AbortController().signal, onLog() {} })
+    const accelerated = await preview(fast)
+    assert.match(accelerated.commandPreview, /--mmap --max-vram 4\.5 --max-ram 4 --segmented-compute on --vae-tiling/)
+    assert.doesNotMatch(accelerated.commandPreview, /--offload-to-cpu|--clip-on-cpu/)
+    assert.equal(artworkParams(fast, accelerated, 0).params.accelerate8Gb, true)
+    const original = await preview(paint)
+    assert.match(original.commandPreview, /--offload-to-cpu --clip-on-cpu --vae-tiling/)
+    assert.equal(artworkParams(paint, original, 0).params.accelerate8Gb, undefined)
   })
 
   it('资源不足停在预检，明确原因和重试方案，CPU 插帧不要求空闲显存', () => {

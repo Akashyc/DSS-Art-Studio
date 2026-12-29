@@ -4,7 +4,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { ENGINE_DIRS, MODEL_DIRS, PROJECT_ROOT } from '../../config.js'
 import { ANIME_6B, CONTROL_LORAS } from '../../rules/catalog.js'
-import { kreaIdentityEdit } from '../../rules/media-modes.js'
+import { KREA_TURBO, kreaIdentityEdit } from '../../rules/media-modes.js'
 import { assertDataFile, assertEngineBinary, assertModelFile, findEngineBinary } from '../../rules/validator.js'
 import { inspectCatalogFile } from '../assets.js'
 import { loadResidentSettings, residentManager } from '../resident.js'
@@ -75,9 +75,9 @@ export const krea2Adapter: EngineAdapter = {
       return { ...result, imageSize: pngSize(result.outputPath), models: [ANIME_6B.filename] }
     }
 
-    const diffusionFile = request.diffusionFile || 'krea2_turbo_int8_convrot.safetensors'
-    let textEncoderFile = request.textEncoderFile || 'qwen3vl_4b_fp8_scaled.safetensors'
-    const vaeFile = request.vaeFile || 'wan_2.1_vae.safetensors'
+    const diffusionFile = request.diffusionFile || KREA_TURBO.diffusionFile
+    let textEncoderFile = request.textEncoderFile || KREA_TURBO.textEncoderFile
+    const vaeFile = request.vaeFile || KREA_TURBO.vaeFile
 
     const diffusionPath = assertModelFile('krea2', 'diffusion_models', diffusionFile)
     const vaePath = assertModelFile('krea2', 'vae', vaeFile)
@@ -181,6 +181,7 @@ export const krea2Adapter: EngineAdapter = {
     const residentCfg = loadResidentSettings()
     if (
       !request.dryRun &&
+      !request.accelerate8Gb &&
       !hasRefs &&
       residentCfg.enabled &&
       residentCfg.keepKrea2 &&
@@ -311,8 +312,12 @@ export const krea2Adapter: EngineAdapter = {
         args.push('-r', refPath)
       }
     }
-    if (profile.krea2.offloadToCpu) args.push('--offload-to-cpu')
-    if (profile.krea2.clipOnCpu) args.push('--clip-on-cpu')
+    if (request.accelerate8Gb) {
+      args.push('--mmap', '--max-vram', '4.5', '--max-ram', '4', '--segmented-compute', 'on')
+    } else {
+      if (profile.krea2.offloadToCpu) args.push('--offload-to-cpu')
+      if (profile.krea2.clipOnCpu) args.push('--clip-on-cpu')
+    }
     if (profile.krea2.vaeTiling) args.push('--vae-tiling')
 
     return { ...await runSdCli(ctx, exe, args, outputFile), applied }

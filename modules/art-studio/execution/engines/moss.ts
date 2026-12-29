@@ -4,7 +4,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { ENGINE_DIRS, MODEL_DIRS } from '../../config.js'
 import { assertDataFile, assertEngineBinary, assertModelFile, findEngineBinary } from '../../rules/validator.js'
-import { mossPortraitPair } from '../../rules/media-modes.js'
+import { MOSS_SFT, mossPortraitPair } from '../../rules/media-modes.js'
 import { runMossServer } from './moss-server.js'
 import { mediaSource, runMediaTool } from './media.js'
 import type { EngineAdapter, EngineDoctorResult, EngineRunContext, EngineRunResult } from './types.js'
@@ -67,9 +67,9 @@ export const mossAdapter: EngineAdapter = {
     fs.mkdirSync(outputDir, { recursive: true })
     fs.mkdirSync(tempDir, { recursive: true })
 
-    const diffusionFile = request.diffusionFile || 'moss_image_sft_int8_convrot.safetensors'
-    const textEncoderFile = request.textEncoderFile || 'qwen3.5_9b_w4a8_gptq.safetensors'
-    const vaeFile = request.vaeFile || 'flux2-vae.safetensors'
+    const diffusionFile = request.diffusionFile || MOSS_SFT.diffusionFile
+    const textEncoderFile = request.textEncoderFile || MOSS_SFT.textEncoderFile
+    const vaeFile = request.vaeFile || MOSS_SFT.vaeFile
 
     const diffusionPath = assertModelFile('moss', 'diffusion_models', diffusionFile)
     const textEncoderPath = assertModelFile('moss', 'text_encoders', textEncoderFile)
@@ -103,7 +103,7 @@ export const mossAdapter: EngineAdapter = {
     const steps = request.steps ?? 20
     const cfg = request.cfg ?? 4.0
     const seed = request.seed!
-    const memMode = profile.vramGb <= 8 ? 'min_memory' : profile.vramGb <= 16 ? 'balanced' : 'max_speed'
+    const memMode = request.accelerate8Gb ? 'balanced' : profile.vramGb <= 8 ? 'min_memory' : profile.vramGb <= 16 ? 'balanced' : 'max_speed'
 
     const maxEdge = Math.max(256, Math.min(1536, Math.floor((request.referenceMaxEdge ?? 1024) / 16) * 16))
     const inputs = portraitInputs(request, maxEdge)
@@ -153,7 +153,7 @@ export const mossAdapter: EngineAdapter = {
       '--vae', vaePath,
       '--tier', 'high',
       '--mode', memMode,
-      '--vram-budget', String(profile.vramGb),
+      '--vram-budget', String(request.accelerate8Gb ? 4 : profile.vramGb),
       '--cache-dir', tempDir,
       '--prompt', request.prompt.trim(),
       '--width', String(width),

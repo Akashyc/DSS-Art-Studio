@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { ENGINE_DIRS, MODEL_DIRS, type EngineId } from '../config.js'
-import { CONTROL_LABELS, KREA_CONTROL_FILES, KREA_IDENTITY, KREA_STYLE, MOSS_EDIT_LORA, type ControlType } from './media-modes.js'
+import { CONTROL_LABELS, KREA_CONTROL_FILES, KREA_IDENTITY, KREA_STYLE, KREA_TURBO, MOSS_EDIT_LORA, MOSS_FOUR_STEP, MOSS_SFT, type ControlType } from './media-modes.js'
 
 export { KREA_IDENTITY, KREA_STYLE }
 
@@ -481,7 +481,7 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     files: [
       {
         id: 'moss-4step-lora-file',
-        filename: 'moss_image_sft_4_steps_lora_v2_600_avg_rank_72_bf16.safetensors',
+        filename: MOSS_FOUR_STEP,
         targetDir: mossModelDir('loras'),
         url: 'https://huggingface.co/Kijai/MOSS-image_experimental/resolve/main/loras/moss_image_sft_4_steps_lora_v2_600_avg_rank_72_bf16.safetensors',
         guideUrl: 'https://huggingface.co/Kijai/MOSS-image_experimental/tree/main/loras'
@@ -711,9 +711,7 @@ export const RECOMMENDED_PRESETS: RecommendedPreset[] = [
     name: 'Krea2 Turbo 8步 · FP8 视觉推荐搭配 (8G)',
     description: 'Krea2 Turbo INT8 + Qwen3-VL 4B FP8（内置原生视觉权重，无色块）+ Wan 2.1 VAE。',
     vramProfile: 'vram-8g',
-    diffusionFile: 'krea2_turbo_int8_convrot.safetensors',
-    textEncoderFile: 'qwen3vl_4b_fp8_scaled.safetensors',
-    vaeFile: 'wan_2.1_vae.safetensors',
+    ...KREA_TURBO,
     defaultSteps: 8,
     defaultCfg: 1.0,
     requiredAssetIds: ['engine-sd-cpp', 'krea2-turbo-int8', 'krea2-qwen3vl-fp8', 'krea2-wan21-vae']
@@ -737,9 +735,7 @@ export const RECOMMENDED_PRESETS: RecommendedPreset[] = [
     name: 'MOSS-Image SFT 标准编辑搭配 (8G)',
     description: 'MOSS SFT INT8 + Qwen3.5 9B W4A8 + FLUX.2 VAE，适合精准改图、蒙版重绘与多图参考。',
     vramProfile: 'vram-8g',
-    diffusionFile: 'moss_image_sft_int8_convrot.safetensors',
-    textEncoderFile: 'qwen3.5_9b_w4a8_gptq.safetensors',
-    vaeFile: 'flux2-vae.safetensors',
+    ...MOSS_SFT,
     defaultSteps: 20,
     defaultCfg: 4.0,
     requiredAssetIds: ['engine-moss-infer', 'moss-sft-int8', 'moss-qwen35-9b-w4a8', 'moss-flux2-vae', 'moss-tokenizer-config']
@@ -820,7 +816,7 @@ export const FRIENDLY_LORA_META: Record<string, FriendlyModelMeta> = {
     category: '编辑',
     description: '多图参考编辑（1–4 张）和按指令精准改图必需，推荐强度 1.0。'
   },
-  'moss_image_sft_4_steps_lora_v2_600_avg_rank_72_bf16.safetensors': {
+  [MOSS_FOUR_STEP]: {
     displayName: '[加速] MOSS 四步极速出图 LoRA',
     category: '加速',
     description: '把 MOSS 采样压缩到 4 步快速出图（建议步数填 4、CFG 填 1.0）。'

@@ -2,9 +2,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DATA_ROOT, SERVER_HOST } from '../config.js'
 import { loadActiveHardwareProfile } from '../rules/hardware.js'
-import { isKreaControlLora, isKreaReferenceLora, isMossEditLora, kreaIdentityPair, mossPortraitPair, referenceNumbers } from '../rules/media-modes.js'
+import { isKreaControlLora, isMossEditLora, kreaIdentityPair, mossPortraitPair, referenceNumbers } from '../rules/media-modes.js'
 import { assertDataFile, validateGenerationRequest, type GenerationRequest } from '../rules/validator.js'
-import { resolveLoras } from '../execution/reference-inputs.js'
+import { checkPortraitFiles, resolveLoras } from '../execution/reference-inputs.js'
 
 export const DRAWING_GUIDE = '逐张核对用户指定的图片，按同一顺序传 refPaths 和 refRoles，不能只把图写进提示词。用人设图复刻原图时传 intent="recreate"，例如 [原图路径, 人设图路径] 对应 ["通用","角色"]，仅借动作时用 ["姿势","角色"]。可省略引擎和模式。双图复刻默认用 MOSS，明确指定 engine="krea2" 时使用一张通用原图和一张角色图。缺图或报错先补齐，禁止删图改用文生图。点名的 LoRA 从 art_capabilities 核对后传入。查询 art_task_status 后按成品回报实际参考图、用途和 LoRA 强度。'
 
@@ -65,10 +65,6 @@ export function planDrawing(args: Record<string, unknown>): GenerationRequest {
   if (req.mode === 'moss-ref-edit' && req.loras?.some((l) => isMossEditLora(l.file) && l.strength !== 1)) {
     throw new Error('MOSS 参考编辑的编辑适配器固定为 1.0，请删除冲突的强度设置，工坊会自动添加。')
   }
-  if (req.mode.endsWith('-txt2img') && req.loras?.some(({ file }) =>
-    isMossEditLora(file) || isKreaReferenceLora(file))) {
-    throw new Error('使用参考适配器却没有图片，请提交真实参考图及用途。')
-  }
   return resolveLoras(req)
 }
 
@@ -99,6 +95,7 @@ export async function importReferences(req: GenerationRequest, baseURL: string) 
     return { blob, ext }
   }))
   const refPaths = [...req.refPaths]
+  checkPortraitFiles(req, refPaths)
   for (const [i, input] of imports.entries()) {
     if (!input) continue
     const response = await fetch(baseURL + '/api/inputs/upload-file?filename=ref' + input.ext, {

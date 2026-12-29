@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
-import { CONTROL_LABELS, REF_ROLES, type ReferenceRole, MEDIA_TOOLS, kreaIdentityEdit, kreaReferencePlan, h3FrameCount, isMediaTool, isMossEditLora, mossEditFile, mossPortraitPair, withMossEdit, type ControlType } from '../../../rules/media-modes'
+import { CONTROL_LABELS, REF_ROLES, type ReferenceRole, MEDIA_TOOLS, MOSS_FOUR_STEP, accelerationIssue, isKreaReferenceLora, kreaIdentityEdit, kreaReferencePlan, h3FrameCount, isMediaTool, isMossEditLora, mossEditFile, mossPortraitPair, withMossEdit, type ControlType } from '../../../rules/media-modes'
 import type {
   ArtworkVersion,
   AssetInventoryResponse,
@@ -86,6 +86,8 @@ const ENGINE_META: Record<EngineId, { title: string; subtitle: string; modes: Ar
 const manualLoras = (mode: TaskMode, items: StudioRecipe['loras']) =>
   mode === 'moss-ref-edit' ? items.filter((item) => !isMossEditLora(item.file)) : items
 
+const isMossFourStep = (file: string) => file.split(/[\\/]/).pop()?.toLowerCase() === MOSS_FOUR_STEP
+
 export const StudioPanel: React.FC<StudioPanelProps> = ({
   inventory,
   hardware,
@@ -153,6 +155,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   const [cfg, setCfg] = useState(1.0)
   const [seed, setSeed] = useState(0)
   const [batchCount, setBatchCount] = useState(1)
+  const [accelerate8Gb, setAccelerate8Gb] = useState(false)
   const [referenceMaxEdge, setReferenceMaxEdge] = useState<number>(1024)
   const [cropRefIdx, setCropRefIdx] = useState<number | null>(null)
   const [frames, setFrames] = useState(73)
@@ -274,8 +277,34 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     ? kreaReferencePlan({ ...reference, loras: manual }, selectableLoras) : undefined
   const enabledLoras = kreaPlan?.loras ?? manual
   const autoLora = kreaPlan?.auto
-  const conflict = kreaPlan?.error || (identity && !inventory?.drawingFeatures?.kreaIdentity
-    ? '当前服务尚未加载 Krea2 身份编辑，请重启工坊服务并刷新页面。' : '')
+  const showAcceleration = accelerate8Gb || (hardware?.vramGb === 8 && (mode === 'krea2-txt2img' || mode === 'moss-txt2img'))
+  const accelerationError = !inventory?.drawingFeatures?.accelerate8Gb
+    ? '当前服务尚未加载 8 GB 加速，请重启工坊服务并刷新页面。'
+    : accelerationIssue({
+      mode, diffusionFile, textEncoderFile, vaeFile, steps, cfg, width, height,
+      batchCount: chainRefine ? 1 : batchCount, loras: enabledLoras
+    }, hardware?.vramGb ?? 0)
+  const accelerationBlocked = accelerate8Gb && !!accelerationError
+  const mossStandard = mode === 'moss-txt2img' ? enginePresets.find(p => p.id === 'moss-sft-8g') : undefined
+  const fourStepFiles = mossStandard ? selectableLoras.filter(f => f.sizeBytes !== 0 && isMossFourStep(f.filename)) : []
+  const fourStep = fourStepFiles.find(f => manual.some(l => l.file === f.filename))?.filename
+    ?? fourStepFiles.find(f => f.filename === MOSS_FOUR_STEP)?.filename
+    ?? (fourStepFiles.length === 1 ? fourStepFiles[0].filename : undefined)
+  const restoreMossSteps = () => {
+    setAccelerate8Gb(false)
+    if (!mossStandard) return
+    setSteps(mossStandard.defaultSteps)
+    setCfg(mossStandard.defaultCfg)
+    setLoras(prev => prev.map(l => isMossFourStep(l.file) ? { ...l, enabled: false } : l))
+  }
+  const leaveDrawingMode = () => {
+    if (accelerate8Gb && mossStandard) restoreMossSteps()
+    else setAccelerate8Gb(false)
+  }
+  const unusedReference = mode.endsWith('-txt2img') && manual.some(l => isMossEditLora(l.file) || isKreaReferenceLora(l.file))
+    ? '文生图不读取参考图，请停用参考适配器，或切回参考模式。' : ''
+  const conflict = unusedReference || kreaPlan?.error || (identity && !inventory?.drawingFeatures?.kreaIdentity
+    ? '当前服务尚未加载 Krea2 身份编辑，请重启工坊服务并刷新页面。' : '') || (accelerate8Gb ? accelerationError : '')
   const submitDisabled = submitting || uploadingOriginal || uploadingRefs || maskBlocked || editBlocked || !!conflict
 
   // Sync defaults when user manually switches engine
@@ -331,6 +360,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   // Receive chained version from Gallery
   useEffect(() => {
     if (!chainedInput) return
+    leaveDrawingMode()
     const tool = isMediaTool(chainedInput.mode) || chainedInput.mode === 'tela-video-edit'
     setEngine(chainedInput.engine)
     setMode(chainedInput.mode)
@@ -363,7 +393,10 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
       onConsumeLora()
       return
     }
-    if (pendingLora.engine !== engine) skipNextEngineResetRef.current = true
+    if (pendingLora.engine !== engine) {
+      skipNextEngineResetRef.current = true
+      setAccelerate8Gb(false)
+    }
     setEngine(pendingLora.engine)
     setLoras((prev) => {
       if (prev.some((x) => x.file === pendingLora.file)) return prev
@@ -397,6 +430,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   useEffect(() => {
     if (!replayVersion) return
     const p = replayVersion.params as Record<string, unknown>
+    setAccelerate8Gb(p.accelerate8Gb === true)
     replayProjection.current = typeof p.mmprojFile === 'string' && typeof p.textEncoderFile === 'string'
       ? { encoder: p.textEncoderFile, file: p.mmprojFile } : null
     setRefining(Boolean(p.refinePrompt))
@@ -521,6 +555,11 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
 
   const applyRecipe = (r: StudioRecipe) => {
     if (r.engine !== engine) skipNextEngineResetRef.current = true
+    setAccelerate8Gb(r.accelerate8Gb === true)
+    if (r.accelerate8Gb === true) {
+      setBatchCount(1)
+      setRefining(false)
+    }
     setEngine(r.engine)
     setMode(r.mode)
     setWidth(r.width)
@@ -536,6 +575,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     setLoras(manualLoras(r.mode, r.loras || []).map((l) => ({ file: l.file, strength: l.strength, enabled: l.enabled !== false })))
     if (r.promptTemplate) setPrompt(r.promptTemplate)
     setPairingMode(r.presetId && r.presetId !== 'custom' ? 'recommended' : 'custom')
+    if (r.presetId && r.presetId !== 'custom') setSelectedPresetId(r.presetId)
     onToast(`已载入配方：${r.name}`)
   }
 
@@ -546,6 +586,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
         name,
         engine,
         mode,
+        accelerate8Gb: accelerate8Gb || undefined,
         presetId: pairingMode === 'recommended' ? selectedPresetId : 'custom',
         diffusionFile: diffusionFile || undefined,
         textEncoderFile: textEncoderFile || undefined,
@@ -595,6 +636,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     cfg,
     seed,
     batchCount: videoMode || chainRefine ? 1 : batchCount,
+    accelerate8Gb: accelerate8Gb || undefined,
     controlType: controlChoice || undefined,
     refinePrompt: chainRefine ? refinePrompt.trim() : undefined,
     localRefine: mode === 'moss-inpaint' && localRefine,
@@ -925,6 +967,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                 className={`engine-btn ${engine === id ? 'active' : ''}`}
                 onClick={() => {
                   if (id !== engine && videoEdit) setRefInputs([])
+                  if (id !== engine) setAccelerate8Gb(false)
                   setEngine(id)
                 }}
               >
@@ -957,6 +1000,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   className={`seg-btn ${mode === m.id ? 'active' : ''}`}
                   onClick={() => {
                     if (videoEdit !== (m.id === 'tela-video-edit')) setRefInputs([])
+                    if (m.id !== mode) leaveDrawingMode()
                     if (m.id === 'moss-ref-edit') setLoras((prev) => manualLoras(m.id, prev))
                     setMode(m.id)
                   }}
@@ -1573,6 +1617,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                 </button>
               </div>
 
+              {unusedReference && <p className="card-sub" role="alert">{unusedReference}</p>}
               {autoLora && (
                 <div className="field-label" role="status">
                   <span title={autoLora.file}>Krea2 {refRoles?.includes('角色') ? '身份编辑' : '画风参考'} · 强度 {autoLora.strength} <span className="badge badge-ok">已自动启用</span></span>
@@ -1821,6 +1866,40 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
             )
           })()}
 
+          {showAcceleration && (
+            <div className="field">
+              <label className="local-refine-option">
+                <input type="checkbox" checked={accelerate8Gb} disabled={!accelerate8Gb && !!accelerationError}
+                  onChange={e => setAccelerate8Gb(e.target.checked)} />
+                8 GB 加速 · 单张文生图
+              </label>
+              <p className="card-sub">
+                {engine === 'krea2' ? '约需 9 GiB 可提交内存，不使用常驻。同种子构图可能变化。'
+                  : '会占用更多共享内存，建议至少留出 8 GiB 可提交内存。'}
+              </p>
+              {accelerationError && <p className="card-sub" role={accelerationBlocked ? 'alert' : undefined}>
+                {accelerationError}{accelerationBlocked && ' 请调整参数或取消勾选后再提交。'}
+              </p>}
+              {mossStandard && inventory?.drawingFeatures?.accelerate8Gb && (
+                <div className="field-label">
+                  {!fourStep
+                    ? <button type="button" className="btn btn-sm" onClick={onGoAssets}>检查四步 LoRA 是否已安装或重名</button>
+                    : manual.some(l => l.file !== fourStep)
+                      ? <span>请先停用其他 LoRA，再选用四步搭配。</span>
+                      : <button type="button" className="btn btn-sm" disabled={steps === 4 && cfg === 1 && manual.length === 1 && manual[0].strength === 1}
+                        onClick={() => {
+                          setSteps(4)
+                          setCfg(1)
+                          setLoras(prev => [...prev.filter(l => l.file !== fourStep), { file: fourStep, strength: 1, enabled: true }])
+                        }}>启用四步 LoRA · 4 步 · CFG 1</button>}
+                  <button type="button" className="btn btn-sm" onClick={restoreMossSteps}>
+                    关闭加速并恢复 {mossStandard.defaultSteps} 步 · CFG {mossStandard.defaultCfg}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="actions-bar">
             <button type="button" className="btn btn-primary" disabled={submitDisabled} onClick={() => handleSubmit(false)}>
               {submitting ? '提交中…' : media ? '加入队列 · ' + media.title : chainRefine ? '生成并精修' : '加入单卡队列生成'}
@@ -1828,7 +1907,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
             <button type="button" className="btn" disabled={submitDisabled} onClick={() => handleSubmit(true)}>
               仅参数预检 (Dry-Run)
             </button>
-            {basicRecipe && <button type="button" className="btn" onClick={() => setShowBatch((v) => !v)}>
+            {basicRecipe && !accelerate8Gb && <button type="button" className="btn" onClick={() => setShowBatch((v) => !v)}>
               {showBatch ? '收起固定种子批测' : '固定种子对照批测'}
             </button>}
             {basicRecipe && <button type="button" className="btn" onClick={() => setShowRecipes((v) => !v)}>
@@ -1836,7 +1915,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
             </button>}
           </div>
 
-          {basicRecipe && showBatch && (
+          {basicRecipe && !accelerate8Gb && showBatch && (
             <div className="section-block" style={{ marginTop: 14, marginBottom: 0 }}>
               <div className="field-label">
                 <span>固定种子单变量对照批测（一次串行出多张对比）</span>
@@ -1900,7 +1979,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   value={recipeName}
                   onChange={(e) => setRecipeName(e.target.value)}
                 />
-                <button type="button" className="btn btn-sm btn-primary" onClick={handleSaveRecipe}>
+                <button type="button" className="btn btn-sm btn-primary" disabled={accelerationBlocked} onClick={handleSaveRecipe}>
                   存为配方
                 </button>
               </div>
@@ -1925,7 +2004,8 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                       <div style={{ minWidth: 0 }}>
                         <strong style={{ fontSize: 12.5 }}>{r.name}</strong>
                         <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>
-                          {r.engine.toUpperCase()} · {r.width}×{r.height} · {r.steps}步 · LoRA {r.loras.length}个
+                          {r.engine.toUpperCase()} · {r.width}×{r.height} · {r.steps}步 · LoRA {r.loras.filter(l => l.enabled !== false).length}个
+                          {r.accelerate8Gb === true && ' · 8 GB 加速'}
                         </div>
                       </div>
                       <div style={{ display: 'flex', gap: 6 }}>

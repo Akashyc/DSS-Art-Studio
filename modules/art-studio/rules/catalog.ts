@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { ENGINE_DIRS, MODEL_DIRS, type EngineId } from '../config.js'
-import { CONTROL_LABELS, KREA_CONTROL_FILES, KREA_IDENTITY, KREA_STYLE, KREA_TURBO, MOSS_EDIT_LORA, MOSS_FOUR_STEP, MOSS_SFT, type ControlType } from './media-modes.js'
+import { CONTROL_LABELS, KREA_CONTROL_FILES, KREA_IDENTITY, KREA_NVFP4, KREA_NVFP4_SOURCE, KREA_STYLE, KREA_TURBO, MOSS_EDIT_LORA, MOSS_FOUR_STEP, MOSS_SFT, type ControlType } from './media-modes.js'
+import { H3_INT4, TELA_ASSETS } from './tela-catalog.js'
 
 export { KREA_IDENTITY, KREA_STYLE }
 
@@ -61,6 +62,14 @@ export interface RecommendedPreset {
 const krea2ModelDir = (sub: string) => path.join(MODEL_DIRS.krea2, sub)
 const mossModelDir = (sub: string) => path.join(MODEL_DIRS.moss, sub)
 const telaModelDir = (sub: string) => path.join(MODEL_DIRS.tela, sub)
+
+export const NVFP4_MODEL: CatalogFile = {
+  id: 'krea2-turbo-nvfp4-gguf', filename: KREA_NVFP4, targetDir: krea2ModelDir('diffusion_models'),
+  url: 'https://huggingface.co/Comfy-Org/Krea-2/resolve/main/diffusion_models/' + KREA_NVFP4_SOURCE,
+  guideUrl: 'https://huggingface.co/Comfy-Org/Krea-2/tree/main/diffusion_models',
+  expectedSize: 7673601888, sha256: 'd9ec23e41371b0c7c4138a5e40eb36417a2f1df309385efe9a74d4d5a6d651ce',
+  note: '手动下载请保留 krea2_turbo_nvfp4.safetensors 文件名，放入此目录后点本地转换。首次可运行 .\\scripts\\install-media-tools.ps1 -Nvfp4Only 仅安装转换依赖。'
+}
 
 export const ANIME_6B: CatalogFile = {
   id: 'realesrgan-anime-6b',
@@ -152,14 +161,34 @@ export const MEDIA_ASSETS: CatalogEntry[] = [
   }
 ]
 
+function tierModel(id: string, engine: 'moss' | 'krea2', kind: 'diffusion' | 'text_encoder', name: string,
+  filename: string, expectedSize: number, sha256: string): CatalogEntry {
+  const repo = 'https://huggingface.co/Comfy-Org/' + (engine === 'krea2' ? 'Krea-2' : 'MOSS-Image')
+  const folder = kind === 'diffusion' ? 'diffusion_models' : 'text_encoders'
+  return {
+    id, name, kind, engine, version: filename, recommended: false, license: '详见模型卡', licenseUrl: repo,
+    description: name + '，按所选档位下载，切档保留已有文件。', vramHint: `文件 ${(expectedSize / 1e9).toFixed(2)} GB`,
+    files: [{ id: id + '-file', filename, expectedSize, sha256, targetDir: path.join(MODEL_DIRS[engine], folder),
+      url: repo + '/resolve/main/' + folder + '/' + filename, guideUrl: repo + '/tree/main/' + folder }]
+  }
+}
+
 export const ASSET_CATALOG: CatalogEntry[] = [
+  tierModel('krea2-turbo-fp8', 'krea2', 'diffusion', 'Krea2 Turbo FP8 底模',
+    'krea2_turbo_fp8_scaled.safetensors', 13141730784, 'eb4dd8c612cfd10f64f25b057e6e6bbcb5737c94a7372177e456dbf7579502f1'),
+  tierModel('krea2-qwen3vl-bf16', 'krea2', 'text_encoder', 'Qwen3-VL 4B BF16 编码器',
+    'qwen3vl_4b_bf16.safetensors', 8875719384, '36f3ff447ef59201722e8f9ce6020c9819fdcfba6aa2608c4e09b1c0ce114e34'),
+  tierModel('moss-qwen35-9b-int8', 'moss', 'text_encoder', 'Qwen3.5 9B INT8 编码器',
+    'qwen3.5_9b_int8_convrot.safetensors', 9748121532, '32e3787472f708fa5f83624acbf5ef23f7fc89c439e05065ea57cfe5a97f025a'),
+  tierModel('moss-sft-bf16', 'moss', 'diffusion', 'MOSS-Image SFT BF16 底模',
+    'moss_image_sft_bf16.safetensors', 10164655808, 'f96738d8116d78b7316b57c663d8c98591ddafab7488f48e3099b7655e34ab6f'),
   // ===================== ENGINES =====================
   {
     id: 'engine-tela',
     engine: 'tela',
     kind: 'engine',
-    name: 'Tela 推理引擎 (Windows x64 CUDA 13.4 + FFmpeg)',
-    version: '0.5.26',
+    name: 'Tela',
+    version: '0.5.26 · CUDA 13.4 + FFmpeg',
     license: 'Business Source License 1.1',
     licenseUrl: 'https://github.com/sfumato-ai/tela/blob/v0.5.26/LICENSE',
     description: 'MiniMax-H3 单帧生图、视频生成与 RelayVSR 超分独立引擎，含 ffmpeg / ffprobe。',
@@ -182,8 +211,8 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     id: 'engine-sd-cpp',
     engine: 'krea2',
     kind: 'engine',
-    name: 'stable-diffusion.cpp 引擎 (Windows x64 CUDA 12)',
-    version: 'master-1300-43c763e',
+    name: 'stable-diffusion.cpp',
+    version: 'master-1300-43c763e · CUDA 12',
     license: 'MIT',
     licenseUrl: 'https://github.com/leejet/stable-diffusion.cpp/blob/master-1300-43c763e/LICENSE',
     description: '支持 Krea2 生图、参考图和 RealESRGAN 独立图片超分。',
@@ -218,8 +247,8 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     id: 'engine-moss-infer',
     engine: 'moss',
     kind: 'engine',
-    name: 'MossInfer 推理引擎 (Windows x64 CUDA 13)',
-    version: '2.4.0',
+    name: 'MossInfer',
+    version: '2.4.0 · CUDA 13',
     license: 'Apache-2.0',
     licenseUrl: 'https://github.com/AIGCPP/mossimage.cpp/blob/v2.4.0/LICENSE',
     description: 'MOSS-Image 独立推理引擎（moss-infer.exe），内置 CUDA 13 运行库，开箱即用，支持文生图、图生图、蒙版局部重绘与多图参考编辑。',
@@ -276,14 +305,21 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     ]
   },
   {
+    id: 'krea2-turbo-nvfp4', engine: 'krea2', kind: 'diffusion',
+    name: 'Krea2 Turbo NVFP4 底模', version: 'NVFP4 · GGUF v3',
+    license: 'Krea-2 License', licenseUrl: 'https://huggingface.co/Comfy-Org/Krea-2',
+    description: '4 位文生图底模。首次转换前安装 uv，运行 .\\scripts\\install-media-tools.ps1 -Nvfp4Only。下载后自动转换，保留 INT8。',
+    vramHint: '8 GB 档 · 底模 7.67 GB，转换需约 16 GB 可用磁盘', recommended: false, files: [NVFP4_MODEL]
+  },
+  {
     id: 'krea2-qwen3vl-fp8',
     engine: 'krea2',
     kind: 'text_encoder',
-    name: 'Qwen3-VL 4B FP8 编码器（推荐 · 文生图/参考图通用无色块）',
+    name: 'Qwen3-VL 4B FP8 编码器',
     version: 'fp8-scaled',
     license: 'Apache-2.0',
     licenseUrl: 'https://huggingface.co/Comfy-Org/Krea-2',
-    description: '内置完整原生视觉权重的 FP8 编码器，文生图与参考图统一使用它，彻底避免 GGUF 量化视觉投影的黑块伪影。',
+    description: '内置视觉权重，用于文生图与参考图，可减少使用独立视觉投影时出现的黑块。',
     vramHint: '5.24 GB',
     recommended: true,
     files: [
@@ -300,7 +336,7 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     id: 'krea2-wan21-vae',
     engine: 'krea2',
     kind: 'vae',
-    name: 'Wan 2.1 VAE（上游模板推荐）',
+    name: 'Wan 2.1 VAE',
     version: 'wan-2.1',
     license: 'Apache-2.0',
     licenseUrl: 'https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged',
@@ -363,7 +399,7 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     id: 'krea2-identity-edit-v2',
     engine: 'krea2',
     kind: 'lora',
-    name: 'Krea 2 Identity Edit v2 (r64 · 人物身份参考编辑)',
+    name: 'Krea2 Identity Edit v2 · r64',
     version: 'v2-r64',
     license: 'Apache-2.0',
     licenseUrl: 'https://huggingface.co/conradlocke/krea2-identity-edit',
@@ -398,7 +434,7 @@ export const ASSET_CATALOG: CatalogEntry[] = [
         id: 'moss-sft-int8-file',
         filename: 'moss_image_sft_int8_convrot.safetensors',
         targetDir: mossModelDir('diffusion_models'),
-        url: 'https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/split_files/diffusion_models/moss_image_sft_int8_convrot.safetensors',
+        url: 'https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/diffusion_models/moss_image_sft_int8_convrot.safetensors',
         guideUrl: 'https://huggingface.co/Comfy-Org/MOSS-Image/tree/main'
       }
     ]
@@ -419,7 +455,7 @@ export const ASSET_CATALOG: CatalogEntry[] = [
         id: 'moss-qwen35-file',
         filename: 'qwen3.5_9b_w4a8_gptq.safetensors',
         targetDir: mossModelDir('text_encoders'),
-        url: 'https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/split_files/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors',
+        url: 'https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors',
         guideUrl: 'https://huggingface.co/Comfy-Org/MOSS-Image/tree/main'
       }
     ]
@@ -440,7 +476,7 @@ export const ASSET_CATALOG: CatalogEntry[] = [
         id: 'moss-flux2-vae-file',
         filename: 'flux2-vae.safetensors',
         targetDir: mossModelDir('vae'),
-        url: 'https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/split_files/vae/flux2-vae.safetensors',
+        url: 'https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae.safetensors',
         guideUrl: 'https://huggingface.co/Comfy-Org/MOSS-Image/tree/main'
       }
     ]
@@ -471,7 +507,7 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     id: 'moss-4step-lora',
     engine: 'moss',
     kind: 'lora',
-    name: 'MOSS 4 步加速 LoRA (Kijai)',
+    name: 'MOSS 四步加速 LoRA',
     version: 'v2-600-rank72',
     license: 'Community',
     licenseUrl: 'https://huggingface.co/Kijai/MOSS-image_experimental',
@@ -492,7 +528,7 @@ export const ASSET_CATALOG: CatalogEntry[] = [
     id: 'moss-tokenizer-config',
     engine: 'moss',
     kind: 'config',
-    name: 'MOSS 运行配置与分词器（完整 Bundle 结构）',
+    name: 'MOSS 运行配置与分词器',
     version: 'moss-image-sft-config',
     license: 'Apache-2.0',
     licenseUrl: 'https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT',
@@ -560,119 +596,7 @@ export const ASSET_CATALOG: CatalogEntry[] = [
   },
 
   // ===================== TELA / H3 MODELS =====================
-  {
-    id: 'tela-h3-hybrid',
-    engine: 'tela',
-    kind: 'diffusion',
-    name: 'MiniMax-H3 INT8 混合底模',
-    version: 'b25-49-int8',
-    license: 'MiniMax-H3 License',
-    licenseUrl: 'https://github.com/sfumato-ai/tela/releases/tag/v0.5.26',
-    description: '同时支持单帧出图（--frames 1）与文生/图生/首尾帧视频生成的混合底模。',
-    vramHint: '20.97 GB · 8 GB 显存需磁盘暂存',
-    recommended: true,
-    files: [
-      {
-        id: 'h3-hybrid-file',
-        filename: 'minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors',
-        targetDir: telaModelDir('diffusion_models'),
-        url: 'https://huggingface.co/sfumato-ai/minimax-h3/resolve/main/diffusion_models/minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors',
-        guideUrl: 'https://github.com/sfumato-ai/tela/blob/v0.5.26/docs/cli.md#model-directory--weights',
-        note: '本地 Sources 发布包已包含此文件。'
-      }
-    ]
-  },
-  {
-    id: 'tela-h3-encoder',
-    engine: 'tela',
-    kind: 'text_encoder',
-    name: 'Qwen3-VL 32B MiniMax-H3 INT4 编码器',
-    version: 'int4',
-    license: 'Apache-2.0',
-    licenseUrl: 'https://github.com/sfumato-ai/tela/releases/tag/v0.5.26',
-    description: 'H3 专用多模态文本编码器（INT4 量化，适配 8 GB 显存与常规内存）。',
-    vramHint: '14.73 GB',
-    recommended: true,
-    files: [
-      {
-        id: 'h3-encoder-file',
-        filename: 'qwen3vl_32b_minimax_h3_int4.safetensors',
-        targetDir: telaModelDir('text_encoders'),
-        url: 'https://huggingface.co/sfumato-ai/minimax-h3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_int4.safetensors',
-        guideUrl: 'https://github.com/sfumato-ai/tela/blob/v0.5.26/docs/cli.md#model-directory--weights'
-      }
-    ]
-  },
-  {
-    id: 'tela-h3-vaes',
-    engine: 'tela',
-    kind: 'vae',
-    name: 'MiniMax-H3 音视频 VAE 与预览解码器',
-    version: 'fp16-fp32-taeh3',
-    license: 'MiniMax-H3 License',
-    licenseUrl: 'https://github.com/sfumato-ai/tela/releases/tag/v0.5.26',
-    description: '包含 H3 视频 VAE、音频 VAE 以及轻量实时预览解码器 TAEH3。',
-    vramHint: '共 5.82 GB',
-    recommended: true,
-    files: [
-      {
-        id: 'h3-video-vae',
-        filename: 'minimax_h3_video_vae_fp16.safetensors',
-        targetDir: telaModelDir('vae'),
-        url: 'https://huggingface.co/sfumato-ai/minimax-h3/resolve/main/vae/minimax_h3_video_vae_fp16.safetensors',
-        guideUrl: 'https://github.com/sfumato-ai/tela/blob/v0.5.26/docs/cli.md#model-directory--weights'
-      },
-      {
-        id: 'h3-audio-vae',
-        filename: 'minimax_h3_audio_vae_fp32.safetensors',
-        targetDir: telaModelDir('vae'),
-        url: 'https://huggingface.co/sfumato-ai/minimax-h3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors',
-        guideUrl: 'https://github.com/sfumato-ai/tela/blob/v0.5.26/docs/cli.md#model-directory--weights'
-      },
-      {
-        id: 'h3-taeh3-approx',
-        filename: 'taeh3_decoder_int8.safetensors',
-        targetDir: telaModelDir('vae_approx'),
-        url: 'https://huggingface.co/sfumato-ai/minimax-h3/resolve/main/vae_approx/taeh3_decoder_int8.safetensors',
-        guideUrl: 'https://github.com/sfumato-ai/tela/blob/v0.5.26/docs/cli.md#model-directory--weights'
-      }
-    ]
-  },
-  {
-    id: 'tela-h3-loras',
-    engine: 'tela',
-    kind: 'lora',
-    name: 'H3 加速适配器套装 (pi-H3 1.5 2/4步 + Ref2VA 8步)',
-    version: 'pih3-1.5',
-    license: 'MiniMax-H3 / pi-H3 License',
-    licenseUrl: 'https://github.com/sfumato-ai/tela/releases/tag/v0.5.26',
-    description: 'pi-H3 2 步/4 步极速出片适配器，以及 Pika Ref2VA 8 步高清参考 LoRA。',
-    vramHint: '共 8.30 GB',
-    recommended: true,
-    files: [
-      {
-        id: 'pih3-2step',
-        filename: 'pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors',
-        targetDir: telaModelDir('loras'),
-        url: 'https://huggingface.co/sfumato-ai/minimax-h3/resolve/main/loras/pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors',
-        guideUrl: 'https://github.com/sfumato-ai/tela/blob/v0.5.26/docs/cli.md'
-      },
-      {
-        id: 'pih3-4step',
-        filename: 'pi_h3_1_5_4step_dwd_adapter_int8_convrot.safetensors',
-        targetDir: telaModelDir('loras'),
-        url: 'https://huggingface.co/sfumato-ai/minimax-h3/resolve/main/loras/pi_h3_1_5_4step_dwd_adapter_int8_convrot.safetensors',
-        guideUrl: 'https://github.com/sfumato-ai/tela/blob/v0.5.26/docs/cli.md'
-      },
-      {
-        id: 'pika-8step',
-        filename: 'pika_h3_flex_turbo_8step_hd_ref2va.safetensors',
-        targetDir: telaModelDir('loras'),
-        url: 'https://huggingface.co/sfumato-ai/minimax-h3/resolve/main/loras/pika_h3_flex_turbo_8step_hd_ref2va.safetensors',
-        guideUrl: 'https://github.com/sfumato-ai/tela/blob/v0.5.26/docs/cli.md'
-      }
-    ]
-  },
+  ...TELA_ASSETS,
   {
     id: 'tela-relayvsr-x2',
     engine: 'tela',
@@ -708,13 +632,19 @@ export const RECOMMENDED_PRESETS: RecommendedPreset[] = [
   {
     id: 'krea2-turbo-fp8-8g',
     engine: 'krea2',
-    name: 'Krea2 Turbo 8步 · FP8 视觉推荐搭配 (8G)',
-    description: 'Krea2 Turbo INT8 + Qwen3-VL 4B FP8（内置原生视觉权重，无色块）+ Wan 2.1 VAE。',
+    name: 'Krea2 Turbo · INT8 + FP8',
+    description: 'Krea2 Turbo INT8 + Qwen3-VL 4B FP8（内置视觉权重）+ Wan 2.1 VAE。',
     vramProfile: 'vram-8g',
     ...KREA_TURBO,
     defaultSteps: 8,
     defaultCfg: 1.0,
     requiredAssetIds: ['engine-sd-cpp', 'krea2-turbo-int8', 'krea2-qwen3vl-fp8', 'krea2-wan21-vae']
+  },
+  {
+    id: 'krea2-turbo-nvfp4-8g', engine: 'krea2', name: 'Krea2 Turbo · NVFP4 量化文生图',
+    description: '4 位底模、FP8 编码器、Wan 2.1 VAE。限 1024² 像素内文生图，不叠加 LoRA。画面与 INT8 会有差异。',
+    vramProfile: 'vram-8g', ...KREA_TURBO, diffusionFile: KREA_NVFP4, defaultSteps: 8, defaultCfg: 1,
+    requiredAssetIds: ['engine-sd-cpp', 'krea2-turbo-nvfp4', 'krea2-qwen3vl-fp8', 'krea2-wan21-vae']
   },
   {
     id: 'krea2-turbo-fp8-local',
@@ -732,7 +662,7 @@ export const RECOMMENDED_PRESETS: RecommendedPreset[] = [
   {
     id: 'moss-sft-8g',
     engine: 'moss',
-    name: 'MOSS-Image SFT 标准编辑搭配 (8G)',
+    name: 'MOSS-Image SFT · INT8 + W4A8',
     description: 'MOSS SFT INT8 + Qwen3.5 9B W4A8 + FLUX.2 VAE，适合精准改图、蒙版重绘与多图参考。',
     vramProfile: 'vram-8g',
     ...MOSS_SFT,
@@ -743,30 +673,28 @@ export const RECOMMENDED_PRESETS: RecommendedPreset[] = [
   {
     id: 'tela-h3-pih3-4step',
     engine: 'tela',
-    name: 'Tela H3 · pi-H3 1.5 四步推荐搭配 (8G)',
+    name: 'Tela H3 · pi-H3 1.5 四步推荐搭配',
     description: 'H3 INT8 混合底模 + Qwen3-VL 32B INT4 + pi-H3 4 步加速，单帧生图与 3 秒短片均衡档。',
     vramProfile: 'vram-8g',
     diffusionFile: 'minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors',
-    textEncoderFile: 'qwen3vl_32b_minimax_h3_int4.safetensors',
-    vaeFile: 'minimax_h3_video_vae_fp16.safetensors',
+    textEncoderFile: H3_INT4,
     defaultLoras: [{ file: 'pi_h3_1_5_4step_dwd_adapter_int8_convrot.safetensors', strength: 1.0 }],
     defaultSteps: 4,
     defaultCfg: 1.0,
-    requiredAssetIds: ['engine-tela', 'tela-h3-hybrid', 'tela-h3-encoder', 'tela-h3-vaes', 'tela-h3-loras']
+    requiredAssetIds: ['engine-tela', 'tela-h3-hybrid', 'tela-h3-encoder', 'tela-h3-4step']
   },
   {
     id: 'tela-h3-pih3-2step',
     engine: 'tela',
-    name: 'Tela H3 · pi-H3 1.5 两步极速预览 (8G)',
+    name: 'Tela H3 · pi-H3 1.5 两步极速预览',
     description: '用 2 步适配器快速验证构图和动作走向，满意后再换 4 步或直接超分。',
     vramProfile: 'vram-8g',
     diffusionFile: 'minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors',
-    textEncoderFile: 'qwen3vl_32b_minimax_h3_int4.safetensors',
-    vaeFile: 'minimax_h3_video_vae_fp16.safetensors',
+    textEncoderFile: H3_INT4,
     defaultLoras: [{ file: 'pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors', strength: 1.0 }],
     defaultSteps: 2,
     defaultCfg: 1.0,
-    requiredAssetIds: ['engine-tela', 'tela-h3-hybrid', 'tela-h3-encoder', 'tela-h3-vaes', 'tela-h3-loras']
+    requiredAssetIds: ['engine-tela', 'tela-h3-hybrid', 'tela-h3-encoder', 'tela-h3-2step']
   },
   {
     id: 'tela-h3-edit-8step',
@@ -775,11 +703,11 @@ export const RECOMMENDED_PRESETS: RecommendedPreset[] = [
     description: '将原片用作第一个视频参考，可叠加图片参考。默认保留原片音轨。',
     vramProfile: 'vram-8g',
     diffusionFile: 'minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors',
-    textEncoderFile: 'qwen3vl_32b_minimax_h3_int4.safetensors',
+    textEncoderFile: H3_INT4,
     defaultLoras: [{ file: 'pika_h3_flex_turbo_8step_hd_ref2va.safetensors', strength: 1 }],
     defaultSteps: 8,
     defaultCfg: 1,
-    requiredAssetIds: ['engine-tela', 'tela-h3-hybrid', 'tela-h3-encoder', 'tela-h3-vaes', 'tela-h3-loras']
+    requiredAssetIds: ['engine-tela', 'tela-h3-hybrid', 'tela-h3-encoder', 'tela-h3-video-vae', 'tela-h3-edit']
   }
 ]
 
@@ -1039,7 +967,7 @@ export const CURATED_ONLINE_LORAS: CuratedOnlineLora[] = [
     repo: 'Comfy-Org/MOSS-Image',
     filename: 'moss_image_color_depth_control.safetensors',
     targetSubdir: '控制',
-    url: 'https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/split_files/loras/moss_image_color_depth_control.safetensors',
+    url: 'https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/loras/moss_image_color_depth_control.safetensors',
     guideUrl: 'https://huggingface.co/Comfy-Org/MOSS-Image/tree/main/split_files/loras',
     description: 'MOSS-Image 官方色彩分布与深度图控制 LoRA。',
     recommendedStrength: 1.0

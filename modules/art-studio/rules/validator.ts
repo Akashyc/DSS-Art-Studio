@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DATA_ROOT, ENGINE_DIRS, MODEL_DIRS, RUNTIME_ROOT, type EngineId } from '../config.js'
 import type { HardwareProfile } from './hardware.js'
-import { CONTROL_LABELS, REF_ROLES, accelerationIssue, controlConflict, h3FrameCount, isKreaReferenceLora, isMediaTool, isMossEditLora, kreaIdentityEdit, referenceNumbers, type ReferenceRole, TASK_MODES, type TaskMode, type ControlType } from './media-modes.js'
+import { CONTROL_LABELS, REF_ROLES, accelerationIssue, controlConflict, h3FrameCount, isKreaReferenceLora, isMediaTool, isMossEditLora, isReviewMode, kreaIdentityEdit, nvfp4Issue, referenceNumbers, type ReferenceRole, TASK_MODES, type TaskMode, type ControlType } from './media-modes.js'
 
 export class ValidationError extends Error {
   constructor(message: string) {
@@ -105,6 +105,9 @@ export interface GenerationRequest {
   /** 单次连续生成张数（1–8，默认 1） */
   batchCount?: number
   accelerate8Gb?: boolean
+  autoMemory?: boolean
+  memoryTierGb?: number
+  aiReview?: 'select' | 'repair'
   /** MOSS 参考图最大边长（512 / 768 / 1024，默认 1024） */
   referenceMaxEdge?: number
   frames?: number
@@ -169,6 +172,12 @@ export function validateGenerationRequest(req: GenerationRequest, profile: Hardw
   if (req.seed !== undefined && (!Number.isSafeInteger(req.seed) || req.seed < -1 || req.seed > 0xffffffff)) {
     throw new ValidationError('种子须为整数，0 或 -1 表示随机。')
   }
+  if (req.batchCount !== undefined && (!Number.isInteger(req.batchCount) || req.batchCount < 1 || req.batchCount > 8)) {
+    throw new ValidationError('请为连续出图选择 1–8 张。')
+  }
+  if (!isMediaTool(req.mode) && !req.mode.startsWith('tela-video') && (req.seed ?? 0) + (req.batchCount ?? 1) - 1 > 0xffffffff) {
+    throw new ValidationError('连续出图的种子超出范围，请调低起始种子。')
+  }
   if (req.refPaths !== undefined && (!Array.isArray(req.refPaths) || req.refPaths.some((p) => typeof p !== 'string'))) {
     throw new ValidationError('参考图必须是图片路径列表。')
   }
@@ -219,6 +228,16 @@ export function validateGenerationRequest(req: GenerationRequest, profile: Hardw
     }
   }
   if (req.accelerate8Gb !== undefined && typeof req.accelerate8Gb !== 'boolean') throw new ValidationError('8 GB 加速开关须为布尔值。')
+  if (req.autoMemory !== undefined && typeof req.autoMemory !== 'boolean') throw new ValidationError('动态显存开关须为布尔值。')
+  if (req.autoMemory && req.accelerate8Gb) throw new ValidationError('动态显存与手动 8 GB 加速不能同时启用。')
+  if (req.memoryTierGb !== undefined && (!['krea2-txt2img', 'moss-txt2img'].includes(req.mode) ||
+      req.autoMemory || req.accelerate8Gb || ![8, 12, 16, 24].includes(req.memoryTierGb) || req.memoryTierGb > profile.vramGb)) {
+    throw new ValidationError('原作显存策略与当前设置不兼容，请重新选择显存档位或使用动态显存。')
+  }
+  if (req.diffusionFile !== undefined && typeof req.diffusionFile !== 'string') throw new ValidationError('请提供有效的底模文件名。')
+  const precisionIssue = nvfp4Issue({ ...req, width: req.width ?? profile.krea2.defaultWidth, height: req.height ?? profile.krea2.defaultHeight })
+  if (precisionIssue) throw new ValidationError(precisionIssue)
+  if (req.autoMemory && !['krea2-txt2img', 'moss-txt2img'].includes(req.mode)) throw new ValidationError('动态显存仅用于 Krea2 或 MOSS 文生图。')
   if (req.accelerate8Gb) {
     const issue = accelerationIssue(req, profile.vramGb)
     if (issue) throw new ValidationError(issue)
@@ -277,6 +296,12 @@ export function validateGenerationRequest(req: GenerationRequest, profile: Hardw
       if (req.refPaths!.length > 2) throw new ValidationError('自动控制最多接受一张原图和一张参考图。')
     }
   }
+  if (req.aiReview !== undefined) {
+    if (!isReviewMode(req.mode) || (req.aiReview !== 'select' && req.aiReview !== 'repair')) {
+      throw new ValidationError('AI 审图仅支持文生图、Krea2 参考或 MOSS 参考编辑，请选择选图或选图并修复。')
+    }
+    if (req.refinePrompt !== undefined) throw new ValidationError('AI 审图与手动串联精修不能同时使用。')
+  }
   if (req.refinePrompt !== undefined &&
       (!['krea2-ref', 'krea2-txt2img'].includes(req.mode) || typeof req.refinePrompt !== 'string' || !req.refinePrompt.trim() || (req.batchCount ?? 1) !== 1)) {
     throw new ValidationError('串联精修需要单张 Krea2 出图和一条 MOSS 精修指令。')
@@ -312,8 +337,8 @@ export function validateGenerationRequest(req: GenerationRequest, profile: Hardw
   if (typeof req.prompt !== 'string' || (!req.prompt.trim() && !req.shots && !req.maskRegions?.some((r) => r.maskPath === req.maskPath && r.prompt.trim()))) {
     throw new ValidationError('请填写创作提示词（Prompt）。')
   }
-  const w = req.width ?? (req.engine === 'tela' ? profile.tela.defaultImageWidth : profile.krea2.defaultWidth)
-  const h = req.height ?? (req.engine === 'tela' ? profile.tela.defaultImageHeight : profile.krea2.defaultHeight)
+  const w = req.width ?? (req.engine === 'tela' ? profile.tela.defaultImageWidth : profile[req.engine].defaultWidth)
+  const h = req.height ?? (req.engine === 'tela' ? profile.tela.defaultImageHeight : profile[req.engine].defaultHeight)
   if (w < 256 || h < 256 || w > 4096 || h > 4096) {
     throw new ValidationError(`画幅尺寸 ${w}×${h} 超出合理范围（256–4096）。`)
   }

@@ -4,8 +4,9 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { DERIVED_ROOT, ENGINE_DIRS, MODEL_DIRS } from '../../config.js'
 import { h3FrameCount } from '../../rules/media-modes.js'
+import { H3_INT4, H3_INT8 } from '../../rules/tela-catalog.js'
 import { assertDataFile, assertEngineBinary, assertModelFile, findEngineBinary } from '../../rules/validator.js'
-import { loadResidentSettings, residentManager } from '../resident.js'
+import { hostRamBudgetGb, loadResidentSettings, residentManager } from '../resident.js'
 import { mediaSource, mediaWeights, pngSize, probeClip, processMedia, replaceClip, dubClip } from './media.js'
 import type { EngineAdapter, EngineDoctorResult, EngineRunContext, EngineRunResult } from './types.js'
 
@@ -131,6 +132,7 @@ export const telaAdapter: EngineAdapter = {
     const seedVR = request.mode === 'tela-seedvr2'
     const post = seedVR || request.mode === 'tela-upscale'
     const light = profile.vramGb <= 8 && (editing || post)
+    const ramBudget = hostRamBudgetGb(profile)
     const source = editing ? mediaSource(request.videoInputPath!, request.sourceVersionId) : undefined
     const splice = request.editStartFrame !== undefined
     let audioSource = editing && request.audioMode !== 'off' ? source : undefined
@@ -141,10 +143,11 @@ export const telaAdapter: EngineAdapter = {
       MODEL_DIRS.tela,
       '--offline',
       '--vram-budget',
-      light ? '3gb' : `${profile.vramGb}gb`,
+      light ? '3gb' : `${profile.gpuBudgetGb}gb`,
       '--spill-dir',
       spillDir
     ]
+    if (ramBudget) args.push('--ram-budget', `${ramBudget}gb`)
     let mediaType: 'image' | 'video' = 'image'
     let outputFile = path.join(outputDir, 'output.png')
     let applied: EngineRunResult['applied']
@@ -180,8 +183,12 @@ export const telaAdapter: EngineAdapter = {
       const diffusion = request.diffusionFile || 'minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors'
       const diffusionPath = assertModelFile('tela', 'diffusion_models', diffusion)
       args.push('--checkpoint', diffusionPath)
-      if (request.textEncoderFile || editing) {
-        args.push('--text-encoder', assertModelFile('tela', 'text_encoders', request.textEncoderFile || 'qwen3vl_32b_minimax_h3_int4.safetensors'))
+      // Legacy requests without an encoder keep Tela's auto selection.
+      const textEncoderFile = request.textEncoderFile || (editing ? (profile.vramGb >= 24 ? H3_INT8 : H3_INT4) : undefined)
+      if (textEncoderFile) {
+        args.push('--text-encoder', assertModelFile('tela', 'text_encoders', textEncoderFile))
+        if (textEncoderFile === H3_INT8) args.push('--quant', 'text=int8')
+        if (textEncoderFile === H3_INT4) args.push('--quant', 'text=w4a8')
       }
 
       const isVideo = request.mode === 'tela-video' || editing
@@ -193,17 +200,28 @@ export const telaAdapter: EngineAdapter = {
       const steps = request.steps ?? (editing ? 8 : 4)
       const seed = request.seed!
       const loras = request.loras ?? (editing ? [{ file: 'pika_h3_flex_turbo_8step_hd_ref2va.safetensors', strength: 1 }] : [])
-      applied = { diffusionFile: diffusion, textEncoderFile: request.textEncoderFile || (editing ? 'qwen3vl_32b_minimax_h3_int4.safetensors' : undefined),
-        vaeFile: editing ? 'minimax_h3_video_vae_fp16.safetensors' : undefined, width, height, steps, cfg: 1, seed,
-        audioMode: editing && request.audioMode !== 'off' ? 'keep' : request.audioMode,
+      const reference = editing || request.refPaths?.length || request.firstFramePath || request.lastFramePath || request.extendPath
+      const vaeFile = reference ? 'minimax_h3_video_vae_fp16.safetensors' : undefined
+      if (vaeFile) {
+        assertModelFile('tela', 'vae', vaeFile)
+        args.push('--quant', 'vae-video-enc=fp16')
+      }
+      const audioMode = editing ? (request.audioMode === 'off' ? 'off' : 'keep')
+        : isVideo && request.audioMode === 'sync' ? 'sync' : 'off'
+      if (audioMode === 'sync') {
+        models.push('minimax_h3_audio_vae_fp32.safetensors')
+        assertModelFile('tela', 'vae', models[0])
+      }
+      applied = { diffusionFile: diffusion, textEncoderFile,
+        vaeFile, width, height, steps, cfg: 1, seed, audioMode,
         loras: loras.map((l) => l.file.includes('dwd_adapter') ? { ...l, strength: 1 } : l) }
 
-      // Optional resident warm-cache path via `tela serve` (single-frame txt2img without refs/loras)
+      // tela serve cannot bind a per-request text encoder.
       const residentCfg = loadResidentSettings()
       const hasRefsOrLoras = Boolean((request.refPaths && request.refPaths.length > 0) || (request.loras && request.loras.length > 0))
-      if (!isVideo && !request.dryRun && !hasRefsOrLoras && residentCfg.enabled && residentCfg.keepTela) {
+      if (!isVideo && !request.dryRun && !textEncoderFile && !hasRefsOrLoras && residentCfg.enabled && residentCfg.keepTela) {
         try {
-          const { baseUrl } = await residentManager.ensureTelaServer(diffusionPath, profile.vramGb, onLog, signal)
+          const { baseUrl } = await residentManager.ensureTelaServer(diffusionPath, profile.gpuBudgetGb, ramBudget, onLog, signal)
           const cmdPreview = `tela.exe serve (常驻热缓存) POST /v1/images/generations size=${width}x${height} steps=${steps} seed=${seed}`
           onLog(`[Tela 常驻] 开始单帧生图推理（${width}×${height} · ${steps} 步 · seed=${seed}）...`)
           const resp = await fetch(`${baseUrl}/v1/images/generations`, {
@@ -268,8 +286,6 @@ export const telaAdapter: EngineAdapter = {
         const frames = h3FrameCount(request.frames ?? profile.tela.defaultVideoFrames)
         args.push('--frames', String(frames))
         if (source) {
-          // Low-budget auto-selection otherwise expects the optional INT8 VAE.
-          assertModelFile('tela', 'vae', 'minimax_h3_video_vae_fp16.safetensors')
           const clip = path.join(tempDir, 'reference.mp4')
           const start = request.editStartFrame ?? 0
           const original = await probeClip(source, signal)
@@ -280,7 +296,7 @@ export const telaAdapter: EngineAdapter = {
               '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-crf', '15', clip], { signal, windowsHide: true })
             if (splice && (await probeClip(clip, signal)).frames !== frames) throw new Error('选段可用画面不足，请缩短片段。')
           }
-          args.push('--quant', 'vae-video-enc=fp16', '--quant', 'vae-video-dec=fp16',
+          args.push('--quant', 'vae-video-dec=fp16',
             '--ref', request.dryRun ? source : clip, '--audio', 'none')
         } else if (request.firstFramePath) {
           args.push('--first-frame', assertDataFile(request.firstFramePath, '首帧图片'))
@@ -294,14 +310,10 @@ export const telaAdapter: EngineAdapter = {
           if ((await probeClip(original, signal)).frames < 5) throw new Error('续写原片至少需要 5 帧。')
           args.push('--extend', original + ':5:no-audio')
         }
-        if (!editing && request.audioMode === 'off') {
-          args.push('--audio', 'none')
-        } else if (!editing && request.audioMode === 'sync') {
-          args.push('--audio', 'generate')
-        }
+        if (!editing) args.push('--audio', audioMode === 'sync' ? 'generate' : 'none')
       } else {
         // Hybrid H3 single-frame PNG mode per reference doc
-        args.push('--frames', '1', '--image-vae', 'off')
+        args.push('--frames', '1', '--image-vae', 'off', '--audio', 'none')
       }
 
       if (request.refPaths && request.refPaths.length > 0) {

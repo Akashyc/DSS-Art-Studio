@@ -50,6 +50,11 @@ export function ensureArtworkThumb(version: ArtworkVersion): Promise<string | nu
 }
 
 export interface ArtworkVersion {
+  hardwareProfileId?: string
+  ramTierGb?: number | null
+  ramGb?: number
+  memoryDecision?: import('./resources.js').MemoryDecision
+  review?: import('../rules/media-modes.js').ArtworkReview
   id: string
   taskId?: string
   createdAt: string
@@ -98,6 +103,8 @@ export function artworkReferences(params: GenerationRequest) {
 
 export function artworkParams(request: GenerationRequest, result: EngineRunResult, index: number) {
   const params = { ...request, ...result.applied, batchCount: 1 }
+  delete params.aiReview
+  delete params.autoMemory
   const references = artworkReferences(params)
   const models = [params.diffusionFile, params.textEncoderFile, params.vaeFile, params.mmprojFile, ...(result.models || [])]
     .filter((name): name is string => !!name)

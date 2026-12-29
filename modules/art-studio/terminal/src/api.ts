@@ -6,10 +6,11 @@ import type {
   EngineDoctorResult,
   EngineId,
   GalleryAlbum,
-  HardwareProfile,
+  HardwareProfile, HardwareOptions,
   LoraDownloadJob,
   OnlineLoraItem,
   ProxySettings,
+  ResidentSettings,
   StudioRecipe,
   StudioTask,
   SystemResources
@@ -45,9 +46,9 @@ export const api = {
       '/api/settings/proxy/test',
       { method: 'POST', body: JSON.stringify(settings) }
     ),
-  getHardware: () => requestJson<{ active: HardwareProfile; profiles: HardwareProfile[] }>('/api/hardware'),
-  setHardware: (profileId: HardwareProfile['id']) =>
-    requestJson<{ active: HardwareProfile }>('/api/hardware', { method: 'POST', body: JSON.stringify({ profileId }) }),
+  getHardware: () => requestJson<HardwareOptions>('/api/hardware'),
+  setHardware: (profileId: HardwareProfile['id'], ramTierGb: number | null) =>
+    requestJson<{ active: HardwareProfile }>('/api/hardware', { method: 'POST', body: JSON.stringify({ profileId, ramTierGb }) }),
   getResources: () => requestJson<SystemResources>('/api/resources'),
   doctorEngines: () => requestJson<Record<EngineId, EngineDoctorResult>>('/api/engines/doctor'),
   getMcpConfig: () =>
@@ -77,7 +78,7 @@ export const api = {
   openCredentialManager: () =>
     requestJson<{ ok: boolean }>('/api/settings/civitai-auth/open-manager', { method: 'POST' }),
   getResidentStatus: () => requestJson<import('./types').ResidentStatus>('/api/settings/resident'),
-  saveResidentSettings: (settings: { enabled?: boolean; idleUnloadMinutes?: number; keepKrea2?: boolean; keepTela?: boolean }) =>
+  saveResidentSettings: (settings: Partial<ResidentSettings>) =>
     requestJson<import('./types').ResidentStatus>('/api/settings/resident', {
       method: 'POST',
       body: JSON.stringify(settings)

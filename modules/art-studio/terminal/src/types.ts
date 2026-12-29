@@ -87,6 +87,8 @@ export interface StudioRecipe {
   mode: TaskMode
   presetId?: string
   accelerate8Gb?: boolean
+  autoMemory?: boolean
+  memoryTierGb?: number
   diffusionFile?: string
   textEncoderFile?: string
   vaeFile?: string
@@ -126,6 +128,7 @@ export interface EngineLocalModels {
 }
 
 export interface PresetStatus {
+  quickRank?: number
   id: string
   engine: EngineId
   name: string
@@ -163,7 +166,14 @@ export interface ProxySettings {
 }
 
 export interface AssetInventoryResponse {
-  drawingFeatures?: { kreaIdentity?: boolean; accelerate8Gb?: boolean }
+  profileId?: string
+  mossServerReady?: boolean
+  nvfp4Source?: boolean
+  ramTierGb?: number | null
+  ramGb?: number
+  installation?: { engines: string[]; models: string[]; common: string[] }
+  drawingFeatures?: { kreaIdentity?: boolean; accelerate8Gb?: boolean; autoMemory?: boolean; aiReview?: boolean; nvfp4?: boolean; mossResident?: boolean; hardwareProfiles?: boolean }
+  review?: { ready: boolean; missing: string[] }
   catalog: AssetStatus[]
   presets: PresetStatus[]
   localModels: Record<EngineId, EngineLocalModels>
@@ -171,7 +181,17 @@ export interface AssetInventoryResponse {
   proxy: ProxySettings
 }
 
+export interface HardwareOptions {
+  active: HardwareProfile
+  profiles: HardwareProfile[]
+  modelNames: string[]
+  ramTiers: number[]
+  detectedRamGb: number
+}
+
 export interface HardwareProfile {
+  ramTierGb: number | null
+  ramGb: number
   id: 'vram-8g' | 'vram-12g' | 'vram-16g' | 'vram-24g'
   name: string
   vramGb: number
@@ -209,6 +229,11 @@ export interface SystemResources {
 }
 
 export interface ArtworkVersion {
+  hardwareProfileId?: string
+  ramTierGb?: number | null
+  ramGb?: number
+  memoryDecision?: import('../../execution/resources').MemoryDecision
+  review?: import('../../rules/media-modes').ArtworkReview
   id: string
   replay?: 'resolved' | 'settings-only'
   output?: { width: number; height: number; fps?: number; frames?: number; duration?: number; audio?: boolean; subtitles?: boolean }
@@ -252,7 +277,8 @@ export interface AlbumsListResponse {
 
 export interface StudioTask {
   id: string
-  step: 'generate' | 'refine' | 'verify' | 'save'
+  step: 'generate' | 'review' | 'refine' | 'verify' | 'save'
+  memoryDecision?: import('../../execution/resources').MemoryDecision
   interrupted?: boolean
   createdAt: string
   startedAt?: string
@@ -262,6 +288,8 @@ export interface StudioTask {
   stage?: string
   request: Record<string, unknown> & { engine: EngineId; mode: TaskMode; prompt: string; dryRun?: boolean }
   hardwareProfileId: string
+  ramTierGb?: number | null
+  ramGb?: number
   logs: string[]
   error?: string
   version?: ArtworkVersion
@@ -275,6 +303,7 @@ export interface ResidentSettings {
   idleUnloadMinutes: number
   keepKrea2: boolean
   keepTela: boolean
+  keepMoss: boolean
 }
 
 export interface ResidentStatus {
@@ -287,6 +316,7 @@ export interface ResidentStatus {
   lastUsedAt: string | null
   sdServerAvailable: boolean
   telaServerAvailable: boolean
+  mossServerAvailable: boolean
 }
 
 export interface EngineDoctorResult {

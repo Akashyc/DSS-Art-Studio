@@ -3,15 +3,55 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { ENGINE_DIRS, MODEL_DIRS, PROJECT_ROOT } from '../../config.js'
-import { ANIME_6B, CONTROL_LORAS } from '../../rules/catalog.js'
-import { KREA_TURBO, kreaIdentityEdit } from '../../rules/media-modes.js'
+import { ANIME_6B, CONTROL_LORAS, getCatalogEntry, NVFP4_MODEL } from '../../rules/catalog.js'
+import { KREA_NVFP4, KREA_TURBO, kreaIdentityEdit } from '../../rules/media-modes.js'
 import { assertDataFile, assertEngineBinary, assertModelFile, findEngineBinary } from '../../rules/validator.js'
 import { inspectCatalogFile } from '../assets.js'
-import { loadResidentSettings, residentManager } from '../resident.js'
+import { hostRamBudgetGb, loadResidentSettings, residentManager } from '../resident.js'
 import { mediaSource, mediaWeights, pngSize, processMedia } from './media.js'
 import type { EngineAdapter, EngineDoctorResult, EngineRunContext, EngineRunResult } from './types.js'
 
 const execFileAsync = promisify(execFile)
+
+// 常驻、单次推理和降档共用同一组参数。FP8 底模在 8 GB 档沿用 K16 实测预算。
+function kreaMemoryArgs(request: EngineRunContext['request'], profile: EngineRunContext['profile']) {
+  const file = request.diffusionFile?.toLowerCase() || ''
+  const nvfp4 = file === KREA_NVFP4
+  const lowFp8 = profile.vramGb === 8 && path.basename(file) === getCatalogEntry('krea2-turbo-fp8')!.files[0].filename
+  const fixed = nvfp4 || lowFp8 || request.accelerate8Gb
+  const vram = fixed ? 4.5 : profile.vramGb > 8 ? profile.gpuBudgetGb : undefined
+  const ram = fixed ? 4 : hostRamBudgetGb(profile)
+  const identity = kreaIdentityEdit(request)
+  const args: string[] = []
+  if (ram || identity || (vram && !request.controlType)) args.push('--mmap')
+  if (vram) args.push('--max-vram', String(vram))
+  if (ram) args.push('--max-ram', String(ram))
+  if (nvfp4) args.push('--vae-tile-size', '512', '--attn-type', 'diffusion=sage2')
+  else if (request.accelerate8Gb) args.push('--segmented-compute', 'on')
+  else if (lowFp8) args.push('--clip-on-cpu', '--offload-to-cpu')
+  else {
+    if (profile.krea2.offloadToCpu) args.push('--offload-to-cpu')
+    if (profile.krea2.clipOnCpu) args.push(...(identity || request.controlType ? ['--backend', 'te=cpu'] : ['--clip-on-cpu']))
+  }
+  if (nvfp4 || lowFp8 || (!request.controlType && profile.krea2.vaeTiling)) args.push('--vae-tiling')
+  return args
+}
+
+// 预检与执行用同一份模型组合判断能否复用常驻显存。
+export function kreaResidentConfig(request: EngineRunContext['request'], profile: EngineRunContext['profile']) {
+  if (request.mode !== 'krea2-txt2img' || request.dryRun || request.accelerate8Gb ||
+      request.diffusionFile?.toLowerCase() === KREA_NVFP4 || request.refPaths?.length) return
+  const settings = loadResidentSettings()
+  if (!settings.enabled || !settings.keepKrea2 || !findEngineBinary('krea2', 'sd-server.exe')) return
+  return {
+    diffusionPath: assertModelFile('krea2', 'diffusion_models', request.diffusionFile || KREA_TURBO.diffusionFile),
+    llmPath: assertModelFile('krea2', 'text_encoders', request.textEncoderFile || KREA_TURBO.textEncoderFile),
+    vaePath: assertModelFile('krea2', 'vae', request.vaeFile || KREA_TURBO.vaeFile),
+    loraDir: path.join(MODEL_DIRS.krea2, 'loras'),
+    mmprojPath: request.mmprojFile ? assertModelFile('krea2', 'mmproj', request.mmprojFile) : null,
+    memoryArgs: kreaMemoryArgs(request, profile)
+  }
+}
 
 export const krea2Adapter: EngineAdapter = {
   async doctor(): Promise<EngineDoctorResult> {
@@ -80,6 +120,12 @@ export const krea2Adapter: EngineAdapter = {
     const vaeFile = request.vaeFile || KREA_TURBO.vaeFile
 
     const diffusionPath = assertModelFile('krea2', 'diffusion_models', diffusionFile)
+    const nvfp4 = diffusionFile.toLowerCase() === KREA_NVFP4
+    if (nvfp4) {
+      const status = await inspectCatalogFile(NVFP4_MODEL)
+      if (!status.installed) throw new Error(status.error || '请在引擎与模型中安装 Krea2 Turbo NVFP4。')
+      onLog('[Krea2] NVFP4 · 已校验 GGUF 量化底模，使用 4.5 GiB 显存预算和 512 像素解码分块。')
+    }
     const vaePath = assertModelFile('krea2', 'vae', vaeFile)
 
     const hasRefs = Boolean(request.refPaths && request.refPaths.length > 0)
@@ -159,10 +205,7 @@ export const krea2Adapter: EngineAdapter = {
       // DGL treats an unescaped leading @ as a file input.
       args.push('--dgl-input', 'prompt=' + prompt.replace(/^@/, '@@'),
         '--dgl-input', 'negative=' + (request.negativePrompt || '').trim().replace(/^@/, '@@'))
-      if (identity) args.push('--mmap')
-      if (identity && profile.krea2.vaeTiling) args.push('--vae-tiling')
-      if (profile.krea2.clipOnCpu) args.push('--backend', 'te=cpu')
-      if (profile.krea2.offloadToCpu) args.push('--offload-to-cpu')
+      args.push(...kreaMemoryArgs(request, profile))
       if (request.dryRun) await execFileAsync(exe, [...args, '--check'], { signal, windowsHide: true })
       return { ...await runSdCli(ctx, exe, args, outputFile), applied, models }
     }
@@ -178,30 +221,10 @@ export const krea2Adapter: EngineAdapter = {
     }
 
     // Resident warm-cache path via sd-server.exe (txt2img only; auto-falls back to sd-cli on any error)
-    const residentCfg = loadResidentSettings()
-    if (
-      !request.dryRun &&
-      !request.accelerate8Gb &&
-      !hasRefs &&
-      residentCfg.enabled &&
-      residentCfg.keepKrea2 &&
-      findEngineBinary('krea2', 'sd-server.exe')
-    ) {
+    const residentCfg = kreaResidentConfig(request, profile)
+    if (residentCfg) {
       try {
-        const { baseUrl } = await residentManager.ensureKrea2Server(
-          {
-            diffusionPath,
-            llmPath,
-            vaePath,
-            loraDir: path.join(MODEL_DIRS.krea2, 'loras'),
-            mmprojPath: resolvedMmprojPath,
-            offloadToCpu: profile.krea2.offloadToCpu,
-            clipOnCpu: profile.krea2.clipOnCpu,
-            vaeTiling: profile.krea2.vaeTiling
-          },
-          onLog,
-          signal
-        )
+        const { baseUrl } = await residentManager.ensureKrea2Server(residentCfg, onLog, signal)
         const extraArgs: Record<string, unknown> = {
           sample_params: { sample_steps: steps, guidance: { txt_cfg: cfg } },
           seed
@@ -250,7 +273,10 @@ export const krea2Adapter: EngineAdapter = {
           commandPreview: cmdPreview
         }
       } catch (err) {
-        if (signal.aborted) throw new Error('任务已取消')
+        if (signal.aborted) {
+          await residentManager.unloadAll('终止已取消的生成')
+          throw new Error('任务已取消')
+        }
         onLog(`[Krea2 常驻] 常驻通道异常（${err instanceof Error ? err.message : String(err)}），自动回退到单次 sd-cli.exe 执行...`)
         await residentManager.unloadAll('常驻调用异常回退')
       }
@@ -312,13 +338,7 @@ export const krea2Adapter: EngineAdapter = {
         args.push('-r', refPath)
       }
     }
-    if (request.accelerate8Gb) {
-      args.push('--mmap', '--max-vram', '4.5', '--max-ram', '4', '--segmented-compute', 'on')
-    } else {
-      if (profile.krea2.offloadToCpu) args.push('--offload-to-cpu')
-      if (profile.krea2.clipOnCpu) args.push('--clip-on-cpu')
-    }
-    if (profile.krea2.vaeTiling) args.push('--vae-tiling')
+    args.push(...kreaMemoryArgs(request, profile))
 
     return { ...await runSdCli(ctx, exe, args, outputFile), applied }
   }
@@ -340,6 +360,7 @@ async function runSdCli(ctx: EngineRunContext, exe: string, args: string[], outp
     }
   }
 
+  signal.throwIfAborted()
   const code = await new Promise<number>((resolve, reject) => {
     const child = spawn(exe, args, {
       cwd: path.dirname(exe),

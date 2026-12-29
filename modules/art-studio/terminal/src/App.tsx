@@ -11,7 +11,7 @@ import type {
   ArtworkVersion,
   AssetInventoryResponse,
   DownloadState,
-  HardwareProfile,
+  HardwareOptions,
   LoraDownloadJob,
   StudioRecipe,
   StudioTask,
@@ -71,8 +71,9 @@ export const App: React.FC = () => {
     window.localStorage.setItem('dss-art-studio-sound', soundEnabled ? 'on' : 'off')
   }, [soundEnabled])
 
+  const [assetTarget, setAssetTarget] = useState('')
   const [inventory, setInventory] = useState<AssetInventoryResponse | null>(null)
-  const [hardware, setHardware] = useState<{ active: HardwareProfile; profiles: HardwareProfile[] } | null>(null)
+  const [hardware, setHardware] = useState<HardwareOptions | null>(null)
   const [resources, setResources] = useState<SystemResources | null>(null)
   const [tasks, setTasks] = useState<StudioTask[]>([])
   const [gallery, setGallery] = useState<ArtworkVersion[]>([])
@@ -99,24 +100,18 @@ export const App: React.FC = () => {
   }, [])
 
   const loadAll = useCallback(async () => {
-    const [inv, hw, t, g, favs, rcps] = await Promise.all([
-      api.getAssets(),
-      api.getHardware(),
-      api.listTasks(),
-      api.listGallery(),
-      api.getFavoriteLoras().catch(() => [] as string[]),
-      api.listRecipes().catch(() => [] as StudioRecipe[])
+    await Promise.all([
+      api.getAssets().then(setInventory),
+      api.getHardware().then(setHardware),
+      api.listTasks().then(setTasks),
+      api.listGallery().then(setGallery),
+      api.getFavoriteLoras().then(setFavorites).catch(() => {}),
+      api.listRecipes().then(setRecipes).catch(() => {})
     ])
-    setInventory(inv)
-    setHardware(hw)
-    setTasks(t)
-    setGallery(g)
-    setFavorites(favs)
-    setRecipes(rcps)
   }, [])
 
   useEffect(() => {
-    void loadAll()
+    void loadAll().catch(e => showToast(e instanceof Error ? e.message : String(e)))
     const pollRes = () => {
       if (document.hidden) return
       void api.getResources().then(setResources).catch(() => {})
@@ -147,7 +142,7 @@ export const App: React.FC = () => {
     })
     es.addEventListener('inventory', (e) => {
       const inv = JSON.parse((e as MessageEvent).data)
-      setInventory((prev) => (prev ? { ...prev, ...inv } : inv))
+      setInventory((prev) => (prev ? { ...prev, ...inv } : { downloads: [], ...inv }))
     })
     es.addEventListener('lora-download', (e) => {
       const job = JSON.parse((e as MessageEvent).data) as LoraDownloadJob
@@ -172,7 +167,7 @@ export const App: React.FC = () => {
     es.addEventListener('gallery', (e) => {
       const version = JSON.parse((e as MessageEvent).data) as ArtworkVersion
       setGallery((prev) => [version, ...prev.filter((x) => x.id !== version.id)])
-      if (soundRef.current) {
+      if (soundRef.current && (!version.review || version.review.selected)) {
         playCompletionChime()
       }
     })
@@ -190,7 +185,7 @@ export const App: React.FC = () => {
       document.removeEventListener('visibilitychange', onVis)
       es.close()
     }
-  }, [loadAll])
+  }, [loadAll, showToast])
 
   const vramPct =
     resources && resources.vramTotalMiB > 0
@@ -215,7 +210,7 @@ export const App: React.FC = () => {
           <button type="button" className={`nav-tab ${tab === 'gallery' ? 'active' : ''}`} onClick={() => setTab('gallery')}>
             作品库 ({gallery.length})
           </button>
-          <button type="button" className={`nav-tab ${tab === 'assets' ? 'active' : ''}`} onClick={() => setTab('assets')}>
+          <button type="button" className={`nav-tab ${tab === 'assets' ? 'active' : ''}`} onClick={() => { setAssetTarget(''); setTab('assets') }}>
             引擎与模型
           </button>
           <button type="button" className={`nav-tab ${tab === 'loras' ? 'active' : ''}`} onClick={() => setTab('loras')}>
@@ -288,7 +283,8 @@ export const App: React.FC = () => {
           <PanelErrorBoundary>
             <StudioPanel
               inventory={inventory}
-              hardware={hardware?.active || null}
+              hardware={inventory?.profileId && (inventory.profileId !== hardware?.active.id ||
+                inventory.ramTierGb !== hardware.active.ramTierGb) ? null : hardware?.active || null}
               tasks={tasks}
               favorites={favorites}
               recipes={recipes}
@@ -300,7 +296,7 @@ export const App: React.FC = () => {
               replayVersion={replayVersion}
               onConsumeReplay={() => setReplayVersion(null)}
               onToast={showToast}
-              onGoAssets={() => setTab('assets')}
+              onGoAssets={assetId => { setAssetTarget(assetId); setTab('assets') }}
               onPreviewImage={setLightboxImage}
               isActiveTab={tab === 'studio'}
             />
@@ -332,13 +328,17 @@ export const App: React.FC = () => {
           )}
           {tab === 'assets' && (
             <AssetLibrary
+              targetId={assetTarget}
+              vramMiB={resources?.vramTotalMiB}
               inventory={inventory}
               hardware={hardware}
-              onRefresh={async () => {
-                const inv = await api.scanAssets()
+              onRefresh={async profile => {
+                if (profile) await api.setHardware(profile.id, profile.ramTierGb)
                 const hw = await api.getHardware()
-                setInventory((prev) => ({ ...inv, proxy: prev?.proxy || { proxy: '', useHfMirror: false } }))
                 setHardware(hw)
+                const inv = await api.scanAssets()
+                if (inv.profileId && (inv.profileId !== hw.active.id || inv.ramTierGb !== hw.active.ramTierGb)) throw new Error('档位已变更，请重新扫描本地目录。')
+                setInventory((prev) => ({ ...inv, proxy: prev?.proxy || { proxy: '', useHfMirror: false } }))
               }}
               onToast={showToast}
             />

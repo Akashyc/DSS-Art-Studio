@@ -12,6 +12,8 @@ export interface StudioRecipe {
   mode: TaskMode
   presetId?: string
   accelerate8Gb?: boolean
+  autoMemory?: boolean
+  memoryTierGb?: number
   diffusionFile?: string
   textEncoderFile?: string
   vaeFile?: string

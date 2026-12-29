@@ -1,11 +1,15 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { MODEL_DIRS, type EngineId } from '../config.js'
+import { CACHE_ROOT, MODEL_DIRS, MODELS_ROOT, type EngineId } from '../config.js'
+import { reviewStatus } from './review.js'
+import { hasMossServer } from './resident.js'
+import { loadActiveHardwareProfile } from '../rules/hardware.js'
+import { installationFor, presetsForProfile } from '../rules/model-profiles.js'
+import { CONTROL_LABELS, KREA_NVFP4_SOURCE, MEDIA_TOOLS } from '../rules/media-modes.js'
 import {
   ASSET_CATALOG,
   FRIENDLY_LORA_META,
-  RECOMMENDED_PRESETS,
   type CatalogEntry,
   type CatalogFile
 } from '../rules/catalog.js'
@@ -69,13 +73,33 @@ async function hashFile(filePath: string) {
   return hash.digest('hex')
 }
 
-export function computeFileSha256Cached(filePath: string): Promise<string> {
-  const stat = fs.statSync(filePath)
-  const key = `${filePath}|${stat.size}|${stat.mtimeMs}`
+function fileSignature(filePath: string) {
+  const stat = fs.statSync(filePath, { bigint: true })
+  return [filePath, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('|')
+}
+
+export function computeFileSha256Cached(filePath: string, expected?: string): Promise<string> {
+  const key = fileSignature(filePath)
   const hit = sha256Cache.get(key)
   if (hit) return hit
-  // A scan and a job may request the same multi-GB model at startup.
-  const digest = hashFile(filePath).catch((error) => {
+  // Cache only verified catalog weights across restarts. Downloads and conversion outputs are always read.
+  const receipt = expected && filePath.startsWith(MODELS_ROOT + path.sep) && /^[0-9a-f]{64}$/i.test(expected)
+    ? path.join(CACHE_ROOT, 'verified-weights', expected) : ''
+  if (receipt && expected) {
+    try {
+      if (fs.readFileSync(receipt, 'utf8') === key) return Promise.resolve(expected)
+    } catch { /* First scan or unreadable cache. */ }
+  }
+  const digest = hashFile(filePath).then(value => {
+    if (key !== fileSignature(filePath)) throw new Error('校验期间文件发生变化，请重新扫描。')
+    if (receipt && value === expected) {
+      try {
+        fs.mkdirSync(path.dirname(receipt), { recursive: true })
+        fs.writeFileSync(receipt, key)
+      } catch { /* A read-only cache only affects the next scan. */ }
+    }
+    return value
+  }).catch((error) => {
     sha256Cache.delete(key)
     throw error
   })
@@ -122,7 +146,7 @@ export async function inspectCatalogFile(file: CatalogFile): Promise<FileStatus>
       if (!file.extractZip && file.expectedSize && stat.size !== file.expectedSize) {
         error = `文件大小不匹配（当前 ${stat.size} B，期望 ${file.expectedSize} B），请移走不匹配文件后重新扫描。`
       } else if (!file.extractZip && file.sha256) {
-        const digest = await computeFileSha256Cached(checkPath)
+        const digest = await computeFileSha256Cached(checkPath, file.sha256)
         if (digest.toLowerCase() !== file.sha256.toLowerCase()) {
           error = 'SHA-256 校验失败，请移走不匹配文件后重新扫描。'
         } else {
@@ -167,8 +191,8 @@ export async function inspectCatalogFile(file: CatalogFile): Promise<FileStatus>
   }
 }
 
-export async function scanCatalog(): Promise<AssetStatus[]> {
-  return Promise.all(ASSET_CATALOG.map(async (entry) => {
+export async function scanCatalog(entries = ASSET_CATALOG): Promise<AssetStatus[]> {
+  return Promise.all(entries.map(async (entry) => {
     const files = await Promise.all(entry.files.map(inspectCatalogFile))
     const installed = files.every((f) => f.installed)
     const partial = !installed && files.some((f) => f.installed || f.hasPartial)
@@ -280,6 +304,7 @@ function scanSubdir(dir: string, catalogNames: Set<string>, engine: EngineId, re
   const walk = (currentDir: string, relPrefix: string) => {
     for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
       const name = entry.name
+      if (engine === 'krea2' && name.toLowerCase() === KREA_NVFP4_SOURCE) continue
       const full = path.join(currentDir, name)
       if (entry.isDirectory()) {
         if (recursive) {
@@ -351,18 +376,35 @@ export function scanLocalModels(engine: EngineId): EngineLocalModels {
   }
 }
 
-export const drawingFeatures = { kreaIdentity: true, accelerate8Gb: true }
+export const drawingFeatures = { kreaIdentity: true, accelerate8Gb: true, autoMemory: true, mossResident: true, aiReview: true, nvfp4: true, hardwareProfiles: true }
 
 export async function getFullAssetInventory() {
-  const catalog = await scanCatalog()
+  const profile = loadActiveHardwareProfile()
+  const options = presetsForProfile(profile)
+  const installation = installationFor(options)
+  const required = new Set(Object.values(installation).flat())
+  // 工具仅在创作台选用时检查和补装，不进入默认安装清单。
+  for (const tool of Object.values(MEDIA_TOOLS)) if (tool.asset) required.add(tool.asset)
+  for (const type of Object.keys(CONTROL_LABELS)) {
+    required.add('guide-' + type)
+    required.add('control-' + (type === 'coarse' ? 'lineart' : type))
+  }
+  const catalog = await scanCatalog(ASSET_CATALOG.filter(item => required.has(item.id)))
   const installedIds = new Set(catalog.filter((c) => c.installed).map((c) => c.entry.id))
-  const presets = RECOMMENDED_PRESETS.map((preset) => ({
+  const presets = options.map((preset) => ({
     ...preset,
     ready: preset.requiredAssetIds.every((id) => installedIds.has(id)),
     missingAssetIds: preset.requiredAssetIds.filter((id) => !installedIds.has(id))
   }))
   return {
     drawingFeatures,
+    mossServerReady: hasMossServer(),
+    nvfp4Source: fs.existsSync(path.join(MODEL_DIRS.krea2, 'diffusion_models', KREA_NVFP4_SOURCE)),
+    review: reviewStatus(),
+    profileId: profile.id,
+    ramTierGb: profile.ramTierGb,
+    ramGb: profile.ramGb,
+    installation,
     catalog,
     presets,
     localModels: {

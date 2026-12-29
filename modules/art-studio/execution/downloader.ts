@@ -4,9 +4,12 @@ import http from 'node:http'
 import https from 'node:https'
 import path from 'node:path'
 import tls from 'node:tls'
-import { spawn } from 'node:child_process'
-import { PROXY_FILE, SETTINGS_ROOT } from '../config.js'
-import { getCatalogEntry, type CatalogEntry, type CatalogFile } from '../rules/catalog.js'
+import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { promisify } from 'node:util'
+import { DATA_ROOT, PROJECT_ROOT, PROXY_FILE, RUNTIME_ROOT, SETTINGS_ROOT } from '../config.js'
+import { getCatalogEntry, NVFP4_MODEL, type CatalogEntry, type CatalogFile } from '../rules/catalog.js'
+import { KREA_NVFP4_SOURCE } from '../rules/media-modes.js'
 import { assertInsideRoot } from '../rules/validator.js'
 import { computeFileSha256Cached, getPartialPath, inspectCatalogFile } from './assets.js'
 
@@ -40,6 +43,10 @@ export interface ProxySettings {
 }
 
 const MIRROR_SETTINGS_FILE = path.join(SETTINGS_ROOT, 'download-mirror.json')
+const nvSourceSize = 7673668448
+const nvSourceSha256 = '61527003b2d537055494d01bc8efe51d6e86e64192ba23e3721a5647231fe394'
+const nvPython = path.join(RUNTIME_ROOT, 'media-tools/Scripts/python.exe')
+const nvScript = path.join(PROJECT_ROOT, 'scripts/media-tools/krea_nvfp4.py')
 
 export function loadProxySettings(): ProxySettings {
   let proxy = ''
@@ -245,29 +252,17 @@ export async function testDownloadConnection(settings: ProxySettings): Promise<{
   }
 }
 
-function extractZipArchive(zipPath: string, destDir: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    fs.mkdirSync(destDir, { recursive: true })
-    const ps = spawn(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`
-      ],
-      { windowsHide: true }
-    )
-    let stderr = ''
-    ps.stderr.on('data', (d) => {
-      stderr += d.toString()
-    })
-    ps.on('error', reject)
-    ps.on('close', (code) => {
-      if (code === 0) resolve()
-      else reject(new Error(`解压失败 (exit ${code})：${stderr.trim()}`))
-    })
-  })
+async function extractZipArchive(part: string, destDir: string) {
+  // Windows PowerShell 5.1 rejects Expand-Archive inputs without a .zip extension.
+  const archive = part + '.' + randomUUID() + '.zip'
+  fs.renameSync(part, archive)
+  try {
+    await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `Expand-Archive -LiteralPath '${archive.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force -ErrorAction Stop`
+    ], { windowsHide: true })
+  } finally {
+    fs.renameSync(archive, part)
+  }
 }
 
 class DownloadManager extends EventEmitter {
@@ -436,6 +431,26 @@ class DownloadManager extends EventEmitter {
     }
   }
 
+  private async convertNvfp4(id: string, source: string, signal: AbortSignal) {
+    const dest = path.join(NVFP4_MODEL.targetDir, NVFP4_MODEL.filename)
+    const tmp = dest + '.' + randomUUID() + '.part'
+    assertInsideRoot(source, DATA_ROOT)
+    this.setState(id, { status: 'extracting', downloadedBytes: nvSourceSize, speedBytesPerSec: 0 })
+    try {
+      await promisify(execFile)(nvPython, ['-I', '-B', '-X', 'utf8', nvScript, source, tmp],
+        { signal, timeout: 900_000, windowsHide: true })
+      this.setState(id, { status: 'verifying' })
+      if (fs.statSync(tmp).size !== NVFP4_MODEL.expectedSize || await computeFileSha256Cached(tmp) !== NVFP4_MODEL.sha256) {
+        throw new Error('NVFP4 转换结果未通过校验，未安装。')
+      }
+      signal.throwIfAborted()
+      fs.linkSync(tmp, dest) // Exclusive publish, even if a manual install finished during conversion.
+      if (source === getPartialPath(NVFP4_MODEL)) fs.unlinkSync(source)
+    } finally {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp)
+    }
+  }
+
   private async downloadEntry(entry: CatalogEntry, signal: AbortSignal) {
     const { proxy, useHfMirror } = loadProxySettings()
 
@@ -453,7 +468,45 @@ class DownloadManager extends EventEmitter {
       const partPath = getPartialPath(file)
       const finalPath = path.join(file.targetDir, file.filename)
 
-      const existingBytes = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0
+      let existingBytes = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0
+      const nv = file.id === NVFP4_MODEL.id
+      if (nv) {
+        assertInsideRoot(file.targetDir, DATA_ROOT)
+        assertInsideRoot(partPath, DATA_ROOT)
+        if (!fs.existsSync(nvPython) || !fs.existsSync(nvScript)) {
+          throw new Error('请在工坊目录运行 .\\scripts\\install-media-tools.ps1 -Nvfp4Only 安装本地转换环境。')
+        }
+        const manual = path.join(file.targetDir, KREA_NVFP4_SOURCE)
+        const src = fs.existsSync(manual) ? manual : partPath
+        if (src === partPath) {
+          const part = fs.lstatSync(partPath, { throwIfNoEntry: false })
+          if (part && (!part.isFile() || part.nlink !== 1)) throw new Error('NVFP4 下载断点须为独立的普通文件。')
+          // A completed .dss-part holds the original safetensors until conversion succeeds.
+          if (part && part.size >= nvSourceSize) {
+            this.setState(entry.id, { status: 'verifying', currentFile: file.filename, fileIndex: i + 1,
+              downloadedBytes: nvSourceSize, totalBytes: nvSourceSize })
+            signal.throwIfAborted()
+            const invalid = part.size > nvSourceSize || await computeFileSha256Cached(partPath) !== nvSourceSha256
+            signal.throwIfAborted()
+            if (invalid) {
+              const now = fs.lstatSync(partPath)
+              if (now.ino !== part.ino || now.size !== part.size || now.mtimeMs !== part.mtimeMs || now.nlink !== 1) {
+                throw new Error('NVFP4 下载断点已变化，请重新扫描后重试。')
+              }
+              fs.unlinkSync(partPath)
+              existingBytes = 0
+            }
+          }
+        }
+        const needed = file.expectedSize! + (src === manual ? 0 : Math.max(0, nvSourceSize - existingBytes))
+        const disk = fs.statfsSync(file.targetDir)
+        if (disk.bavail * disk.bsize < needed) throw new Error(`NVFP4 转换还需约 ${Math.ceil(needed / 1e9)} GB 可用磁盘。`)
+        if (src === manual || existingBytes === nvSourceSize) {
+          this.setState(entry.id, { currentFile: file.filename, fileIndex: i + 1, totalBytes: nvSourceSize })
+          await this.convertNvfp4(entry.id, src, signal)
+          continue
+        }
+      }
       const url = resolveDownloadUrl(file.url, useHfMirror)
       const headers: Record<string, string> = existingBytes > 0 ? { Range: `bytes=${existingBytes}-` } : {}
 
@@ -463,7 +516,7 @@ class DownloadManager extends EventEmitter {
         fileIndex: i + 1,
         fileCount: entry.files.length,
         downloadedBytes: existingBytes,
-        totalBytes: file.expectedSize ?? 0,
+        totalBytes: nv ? nvSourceSize : file.expectedSize ?? 0,
         error: undefined
       })
 
@@ -471,7 +524,19 @@ class DownloadManager extends EventEmitter {
       const isPartialRes = res.statusCode === 206
       const startOffset = isPartialRes ? existingBytes : 0
       const contentLen = Number(res.headers['content-length'] || 0)
-      const totalBytes = contentLen > 0 ? startOffset + contentLen : file.expectedSize ?? 0
+      const totalBytes = nv ? nvSourceSize : contentLen > 0 ? startOffset + contentLen : file.expectedSize ?? 0
+      if (nv) {
+        const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(res.headers['content-range'] ?? '')
+        const end = Number(range?.[2])
+        const valid = isPartialRes
+          ? range && Number(range[1]) === startOffset && end >= startOffset && end < nvSourceSize &&
+            Number(range[3]) === nvSourceSize && (!contentLen || contentLen === end - startOffset + 1)
+          : res.statusCode === 200 && (!contentLen || contentLen === nvSourceSize)
+        if (!valid || signal.aborted) {
+          res.destroy()
+          throw new Error('NVFP4 下载源返回的文件大小或续传范围不匹配，已保留原断点。')
+        }
+      }
 
       const writeStream = fs.createWriteStream(partPath, { flags: isPartialRes ? 'a' : 'w' })
       let written = startOffset
@@ -520,6 +585,12 @@ class DownloadManager extends EventEmitter {
         res.pipe(writeStream)
       })
 
+      if (nv) {
+        signal.throwIfAborted()
+        if (written !== nvSourceSize) throw new Error('NVFP4 原文件长度不符，请重试下载。')
+        await this.convertNvfp4(entry.id, partPath, signal)
+        continue
+      }
       this.setState(entry.id, { status: 'verifying', speedBytesPerSec: 0 })
       if (file.sha256) {
         const digest = await computeFileSha256Cached(partPath)
@@ -532,7 +603,8 @@ class DownloadManager extends EventEmitter {
       if (file.extractZip) {
         this.setState(entry.id, { status: 'extracting', speedBytesPerSec: 0 })
         await extractZipArchive(partPath, file.targetDir)
-        fs.rmSync(partPath, { force: true })
+        fs.unlinkSync(partPath)
+        if (!(await inspectCatalogFile(file)).installed) throw new Error(`解压后未找到 ${file.verifyRelativePath}，请核对引擎包。`)
       } else {
         fs.renameSync(partPath, finalPath)
       }

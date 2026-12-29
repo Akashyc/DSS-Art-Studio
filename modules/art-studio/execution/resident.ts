@@ -1,8 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { DERIVED_ROOT, ENGINE_DIRS, MODEL_DIRS, SETTINGS_ROOT, type EngineId } from '../config.js'
-import { findEngineBinary } from '../rules/validator.js'
+import { DERIVED_ROOT, ENGINE_DIRS, MODEL_DIRS, SERVER_PORT, SETTINGS_ROOT, type EngineId } from '../config.js'
+import { detectedRamGb, type HardwareProfile } from '../rules/hardware.js'
+import { assertEngineBinary, findEngineBinary } from '../rules/validator.js'
+import { startMossServer, type MossSession } from './engines/moss-server.js'
 
 export interface ResidentSettings {
   /** 是否启用引擎常驻热缓存（由用户自行决定；关闭则每次出完图立即释放全部显存） */
@@ -11,6 +13,7 @@ export interface ResidentSettings {
   idleUnloadMinutes: number
   /** Krea2 使用 sd-server.exe 常驻热缓存（纯文生图免重复加载 13 GB 底模） */
   keepKrea2: boolean
+  keepMoss: boolean
   /** Tela 使用 tela.exe serve 常驻热缓存（单帧生图免重复加载 H3 底模） */
   keepTela: boolean
 }
@@ -24,6 +27,7 @@ export interface ResidentStatus {
   startedAt: string | null
   lastUsedAt: string | null
   sdServerAvailable: boolean
+  mossServerAvailable: boolean
   telaServerAvailable: boolean
 }
 
@@ -31,12 +35,22 @@ const DEFAULT_SETTINGS: ResidentSettings = {
   enabled: false,
   idleUnloadMinutes: 5,
   keepKrea2: true,
+  keepMoss: false,
   keepTela: true
 }
 
 const SETTINGS_FILE = path.join(SETTINGS_ROOT, 'resident-settings.json')
-const SD_SERVER_PORT = Number(process.env.DSS_ART_STUDIO_SD_PORT || 8737)
-const TELA_SERVER_PORT = Number(process.env.DSS_ART_STUDIO_TELA_PORT || 8738)
+const SD_SERVER_PORT = Number(process.env.DSS_ART_STUDIO_SD_PORT || (SERVER_PORT === 8737 ? 19631 : 8737))
+const TELA_SERVER_PORT = Number(process.env.DSS_ART_STUDIO_TELA_PORT || (SERVER_PORT === 8737 || SERVER_PORT === 8738 ? 19632 : 8738))
+
+export function hasMossServer(): boolean {
+  try {
+    const stat = fs.statSync(assertEngineBinary('moss', 'moss-server.exe'))
+    return stat.isFile() && stat.size > 0
+  } catch {
+    return false
+  }
+}
 
 export function loadResidentSettings(): ResidentSettings {
   try {
@@ -49,6 +63,7 @@ export function loadResidentSettings(): ResidentSettings {
             ? Math.min(120, Math.round(parsed.idleUnloadMinutes))
             : DEFAULT_SETTINGS.idleUnloadMinutes,
         keepKrea2: parsed.keepKrea2 !== false,
+        keepMoss: parsed.keepMoss === true,
         keepTela: parsed.keepTela !== false
       }
     }
@@ -67,6 +82,7 @@ export function saveResidentSettings(next: Partial<ResidentSettings>): ResidentS
         ? Math.min(120, Math.round(next.idleUnloadMinutes))
         : cur.idleUnloadMinutes,
     keepKrea2: next.keepKrea2 !== undefined ? Boolean(next.keepKrea2) : cur.keepKrea2,
+    keepMoss: next.keepMoss === undefined ? cur.keepMoss : next.keepMoss === true,
     keepTela: next.keepTela !== undefined ? Boolean(next.keepTela) : cur.keepTela
   }
   fs.mkdirSync(SETTINGS_ROOT, { recursive: true })
@@ -75,6 +91,7 @@ export function saveResidentSettings(next: Partial<ResidentSettings>): ResidentS
   if (
     !merged.enabled ||
     (st.activeEngine === 'krea2' && !merged.keepKrea2) ||
+    (st.activeEngine === 'moss' && !merged.keepMoss) ||
     (st.activeEngine === 'tela' && !merged.keepTela)
   ) {
     void residentManager.unloadAll('用户关闭了对应引擎的常驻热缓存')
@@ -84,15 +101,22 @@ export function saveResidentSettings(next: Partial<ResidentSettings>): ResidentS
   return merged
 }
 
+// 仅在手选低于本机容量时给系统留 8 GiB。各引擎只限制自身托管的内存。
+export function hostRamBudgetGb({ ramTierGb, ramGb }: HardwareProfile) {
+  return ramTierGb != null && ramGb < detectedRamGb ? ramGb - 8 : undefined
+}
+
 export interface Krea2ServerConfig {
   diffusionPath: string
   llmPath: string
   vaePath: string
   loraDir: string
   mmprojPath?: string | null
-  offloadToCpu: boolean
-  clipOnCpu: boolean
-  vaeTiling: boolean
+  memoryArgs: string[]
+}
+
+function kreaSignature(cfg: Krea2ServerConfig) {
+  return JSON.stringify([cfg.diffusionPath, cfg.llmPath, cfg.vaePath, cfg.mmprojPath || '', cfg.memoryArgs])
 }
 
 class ResidentEngineManager {
@@ -103,6 +127,9 @@ class ResidentEngineManager {
   private startedAt: string | null = null
   private lastUsedAt: string | null = null
   private idleTimer: NodeJS.Timeout | null = null
+  private moss: MossSession | null = null
+  private mossBusy = false
+  private releaseAfterMoss = false
 
   constructor() {
     const cleanup = () => {
@@ -132,6 +159,7 @@ class ResidentEngineManager {
       }
     }
     this.child = null
+    this.moss = null
     this.activeEngine = null
     this.signature = ''
     this.loadedModelLabel = null
@@ -154,6 +182,7 @@ class ResidentEngineManager {
       startedAt: alive ? this.startedAt : null,
       lastUsedAt: alive ? this.lastUsedAt : null,
       sdServerAvailable: Boolean(findEngineBinary('krea2', 'sd-server.exe')),
+      mossServerAvailable: hasMossServer(),
       telaServerAvailable: Boolean(findEngineBinary('tela', 'tela.exe'))
     }
   }
@@ -163,7 +192,7 @@ class ResidentEngineManager {
       clearTimeout(this.idleTimer)
       this.idleTimer = null
     }
-    if (!this.child || this.child.killed) return
+    if (!this.child || this.child.killed || this.mossBusy) return
     const { idleUnloadMinutes } = loadResidentSettings()
     if (idleUnloadMinutes <= 0) return
     this.idleTimer = setTimeout(() => {
@@ -173,6 +202,10 @@ class ResidentEngineManager {
 
   async unloadAll(reason = '手动释放显存'): Promise<boolean> {
     if (!this.child) return false
+    if (this.mossBusy) {
+      this.releaseAfterMoss = true
+      return false
+    }
     const proc = this.child
     this.killSync()
     console.log(`[DSS-Art-Studio] 已卸载常驻引擎进程 (${reason})`)
@@ -189,6 +222,54 @@ class ResidentEngineManager {
     return true
   }
 
+  canReuseMoss(signature: string): boolean {
+    return Boolean(this.moss && !this.mossBusy && !this.moss.failure && !this.moss.child.killed &&
+      this.moss.child.exitCode === null && this.signature === signature)
+  }
+
+  async withMossServer<T>(
+    exe: string, signature: string, modelLabel: string, onLog: (line: string) => void,
+    run: (session: MossSession) => Promise<T>
+  ): Promise<T> {
+    if (this.mossBusy) throw new Error('MOSS 常驻服务正在生成，请等待当前任务完成。')
+    if (!this.canReuseMoss(signature)) {
+      if (this.child) await this.unloadAll('切换至新的 MOSS 模型配置')
+      this.moss = startMossServer(exe)
+      const proc = this.moss.child
+      this.child = proc
+      this.activeEngine = 'moss'
+      this.signature = signature
+      this.loadedModelLabel = modelLabel
+      this.startedAt = new Date().toISOString()
+      this.lastUsedAt = this.startedAt
+      proc.once('close', () => {
+        if (this.child === proc) this.killSync()
+      })
+    }
+    const session = this.moss!
+    this.mossBusy = true
+    this.releaseAfterMoss = false
+    this.rescheduleIdleTimer()
+    try {
+      onLog(`[MOSS 常驻] ${session.sequence ? '复用' : '首次加载'} moss-server.exe · PID ${session.child.pid}`)
+      return await run(session)
+    } catch (error) {
+      this.releaseAfterMoss = true
+      throw error
+    } finally {
+      this.mossBusy = false
+      if (this.moss === session) {
+        if (this.releaseAfterMoss) await this.unloadAll('MOSS 请求释放或任务异常')
+        else this.touchUsed()
+      }
+    }
+  }
+
+  canReuseKrea2(cfg: Krea2ServerConfig) {
+    return this.activeEngine === 'krea2' && this.child?.exitCode === null &&
+      !this.child.killed && this.signature === kreaSignature(cfg)
+  }
+
   async ensureKrea2Server(
     cfg: Krea2ServerConfig,
     onLog: (line: string) => void,
@@ -199,18 +280,8 @@ class ResidentEngineManager {
       throw new Error('未找到 sd-server.exe，无法启用 Krea2 常驻热缓存。')
     }
 
-    const sig = JSON.stringify([
-      cfg.diffusionPath,
-      cfg.llmPath,
-      cfg.vaePath,
-      cfg.mmprojPath || '',
-      cfg.offloadToCpu,
-      cfg.clipOnCpu,
-      cfg.vaeTiling
-    ])
-
-    const alive = Boolean(this.child && !this.child.killed && this.child.exitCode === null)
-    if (alive && this.activeEngine === 'krea2' && this.signature === sig) {
+    const sig = kreaSignature(cfg)
+    if (this.canReuseKrea2(cfg)) {
       try {
         const probe = await fetch(`http://127.0.0.1:${SD_SERVER_PORT}/v1/capabilities`, {
           signal: AbortSignal.timeout(2000)
@@ -240,9 +311,7 @@ class ResidentEngineManager {
       '--lora-model-dir', cfg.loraDir
     ]
     if (cfg.mmprojPath) args.push('--llm_vision', cfg.mmprojPath)
-    if (cfg.offloadToCpu) args.push('--offload-to-cpu')
-    if (cfg.clipOnCpu) args.push('--clip-on-cpu')
-    if (cfg.vaeTiling) args.push('--vae-tiling')
+    args.push(...cfg.memoryArgs)
 
     onLog(`[Krea2 常驻] 首次冷启动 sd-server.exe（监听 127.0.0.1:${SD_SERVER_PORT}），后续同底模出图将直接复用热缓存...`)
     const proc = spawn(exe, args, {
@@ -310,6 +379,7 @@ class ResidentEngineManager {
   async ensureTelaServer(
     checkpointPath: string,
     vramGb: number,
+    ramGb: number | undefined,
     onLog: (line: string) => void,
     signal: AbortSignal
   ): Promise<{ baseUrl: string; reused: boolean }> {
@@ -318,7 +388,7 @@ class ResidentEngineManager {
       throw new Error('未找到 tela.exe，无法启用 Tela 常驻热缓存。')
     }
 
-    const sig = JSON.stringify(['tela', checkpointPath, vramGb])
+    const sig = JSON.stringify(['tela', checkpointPath, vramGb, ramGb])
     const alive = Boolean(this.child && !this.child.killed && this.child.exitCode === null)
     if (alive && this.activeEngine === 'tela' && this.signature === sig) {
       try {
@@ -366,6 +436,7 @@ class ResidentEngineManager {
         TELA_MODELS: MODEL_DIRS.tela,
         TELA_CACHE: cacheDir,
         TELA_VRAM_BUDGET: `${vramGb}gb`,
+        ...(ramGb && { TELA_RAM_BUDGET: `${ramGb}gb` }),
         TELA_OFFLINE: '1'
       },
       windowsHide: true

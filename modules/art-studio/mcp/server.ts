@@ -7,7 +7,7 @@ import { SERVER_HOST, SERVER_PORT } from '../config.js'
 import type { getFullAssetInventory } from '../execution/assets.js'
 import type { StudioTask } from '../execution/queue.js'
 import { artworkReferences } from '../execution/versions.js'
-import { kreaIdentityEdit, REF_ROLES, TASK_MODES } from '../rules/media-modes.js'
+import { KREA_NVFP4, kreaIdentityEdit, REF_ROLES, TASK_MODES } from '../rules/media-modes.js'
 import { DRAWING_GUIDE, importReferences, planDrawing } from './drawing.js'
 
 const BASE_URL = process.env.DSS_ART_STUDIO_URL || `http://${SERVER_HOST}:${SERVER_PORT}`
@@ -54,12 +54,14 @@ const TOOLS = [
         cfg: { type: 'number', description: '提示词引导强度' },
         denoise: { type: 'number', description: '图生图或局部重绘的重绘幅度' },
         batchCount: { type: 'integer', minimum: 1, maximum: 8 },
-        accelerate8Gb: { type: 'boolean', description: '可选 8 GB 单张文生图加速，最多 1024² 像素。Krea2 Turbo 推荐搭配 8 步 CFG 1 无 LoRA，或 MOSS SFT 4 步 CFG 1 仅配四步 LoRA 强度 1。MOSS 需更多系统内存，Krea2 构图可能改变。' },
+        autoMemory: { type: 'boolean', description: 'Krea2 / MOSS 文生图按每次执行前的余量选择显存策略，保留所选模型和画幅。不能与手动 8 GB 加速同时使用。' },
+        aiReview: { type: 'string', enum: ['select', 'repair'], description: '可选本地 AI 审图。select 逐张评分并推荐，repair 最多额外修复一张并复审。保留所有原稿。需先检查 art_capabilities 返回的 review.ready。' },
+        accelerate8Gb: { type: 'boolean', description: '可选 8 GB 单张文生图加速，最多 1024² 像素。Krea2 Turbo INT8 搭配 8 步 CFG 1 无 LoRA，或 MOSS SFT 4 步 CFG 1 仅配四步 LoRA 强度 1。MOSS 需更多系统内存，Krea2 构图可能改变。' },
         referenceMaxEdge: { type: 'integer', description: 'MOSS 参考图解析长边，默认 1024。双图复刻时只调整原图，人设图单独提取外观。' },
         seed: { type: 'number', description: '随机种子（0 为随机）' },
         frames: { type: 'number', description: 'H3 生成或编辑的帧数，如 73≈3 秒' },
         audioMode: { type: 'string', enum: ['off', 'sync', 'keep'], description: '视频音频模式' },
-        diffusionFile: { type: 'string', description: '自定义底模文件名（可选）' },
+        diffusionFile: { type: 'string', description: '省略时按显存档位与用途选模。Krea2 可用 ' + KREA_NVFP4 + '，仅限 1024² 像素以内无 LoRA 的文生图。' },
         textEncoderFile: { type: 'string', description: '自定义文本编码器文件名（可选）' },
         vaeFile: { type: 'string', description: '自定义 VAE 文件名（可选）' },
         mmprojFile: { type: 'string', description: 'Krea2 视觉投影文件名（可选）' },
@@ -147,7 +149,8 @@ function taskReport(task: StudioTask) {
     phase: '已入库',
     versions: versions.map((v) => ({
       id: v.id, mode: v.mode, references: v.references, sourceNames: v.params.refSourceNames, loras: v.params.loras,
-      accelerate8Gb: v.params.accelerate8Gb
+      accelerate8Gb: v.params.accelerate8Gb, diffusionFile: v.params.diffusionFile, textEncoderFile: v.params.textEncoderFile,
+      hardwareProfileId: v.hardwareProfileId, memoryDecision: v.memoryDecision, review: v.review
     }))
   } : {
     phase: task.request.dryRun ? '预检参数，未生成' : '提交参数，尚无成品',
@@ -166,7 +169,7 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
     ])
     const { catalog, presets, localModels } = inventory
     const assets = {
-      presets,
+      presets, installation: inventory.installation, mossServerReady: inventory.mossServerReady,
       catalog: catalog.map(({ entry: { id, engine, kind, name }, installed }) => ({ entry: { id, engine, kind, name }, installed })),
       localModels: Object.fromEntries(Object.entries(localModels).map(([engine, groups]) => [
         engine, Object.fromEntries(Object.entries(groups).map(([kind, files]: [string, typeof groups.loras]) => [
@@ -174,18 +177,22 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
         ]))
       ]))
     }
-    return { guide: DRAWING_GUIDE, drawingFeatures: inventory.drawingFeatures, assets, hardware: hw, resources: res }
+    return { guide: DRAWING_GUIDE, drawingFeatures: inventory.drawingFeatures, assets, review: inventory.review, hardware: hw, resources: res }
   }
   if (name === 'art_generate') {
     const fields = TOOLS.find((tool) => tool.name === name)!.inputSchema.properties
     const unknown = Object.keys(args).filter((key) => !Object.hasOwn(fields, key))
     if (unknown.length) throw new Error('工坊无法使用这些参数：' + unknown.join('、') + '。参考图请用 refPaths 和 refRoles，LoRA 请用 loras。')
     const plan = planDrawing(args)
-    const feature = kreaIdentityEdit(plan) ? 'kreaIdentity' : plan.accelerate8Gb ? 'accelerate8Gb' : undefined
-    if (feature) {
+    const required = {
+      kreaIdentity: kreaIdentityEdit(plan) && 'Krea2 身份编辑', accelerate8Gb: plan.accelerate8Gb && '8 GB 加速',
+      autoMemory: plan.autoMemory && '动态显存', aiReview: plan.aiReview && 'AI 审图',
+      nvfp4: plan.diffusionFile?.toLowerCase() === KREA_NVFP4 && 'NVFP4'
+    }
+    if (Object.values(required).some(Boolean)) {
       const health = await callStudio('/api/health') as { drawingFeatures?: Record<string, boolean> }
-      if (!health.drawingFeatures?.[feature]) throw new Error('当前服务尚未加载' +
-        (feature === 'kreaIdentity' ? ' Krea2 身份编辑' : ' 8 GB 加速') + '，请重启工坊服务。')
+      const missing = Object.entries(required).filter(([id, label]) => label && !health.drawingFeatures?.[id])
+      if (missing.length) throw new Error('当前服务尚未加载 ' + missing.map(([, label]) => label).join('、') + '，请重启工坊服务。')
     }
     const request = await importReferences(plan, BASE_URL)
     const task = await callStudio('/api/tasks', 'POST', request) as StudioTask

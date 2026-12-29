@@ -26,7 +26,7 @@ await buildStudio(path.join(STAGE_DIR, 'dist'))
 
 console.log(`[pack] 2/4 组装纯净绿色目录: ${STAGE_DIR}`)
 fs.mkdirSync(path.join(STAGE_DIR, 'scripts/media-tools'), { recursive: true })
-for (const file of ['install-media-tools.ps1', 'media-tools/run.py', 'media-tools/controls.py', 'media-tools/rife.py', 'media-tools/krea-control.dgl', 'media-tools/krea-identity.dgl']) {
+for (const file of ['install-media-tools.ps1', 'install-review.ps1', 'media-tools/krea_nvfp4.py', 'media-tools/run.py', 'media-tools/controls.py', 'media-tools/rife.py', 'media-tools/krea-control.dgl', 'media-tools/krea-identity.dgl']) {
   fs.copyFileSync(path.join(ROOT, 'scripts', file), path.join(STAGE_DIR, 'scripts', file))
 }
 
@@ -41,11 +41,13 @@ const emptyDirs = [
   '.runtime/engines/tela',
   '.runtime/engines/sd-cpp',
   '.runtime/engines/moss-infer',
+  '.runtime/review',
   '.runtime/cache',
   'data/inputs',
   'data/outputs',
   'data/derived',
   'data/settings',
+  'data/models/review',
   'data/models/tela/diffusion_models',
   'data/models/tela/text_encoders',
   'data/models/tela/vae',
@@ -60,7 +62,7 @@ const emptyDirs = [
   'data/models/moss/diffusion_models',
   'data/models/moss/text_encoders',
   'data/models/moss/vae',
-  'data/models/moss/configs',
+  'data/models/moss/config',
   'data/models/moss/loras'
 ]
 for (const rel of emptyDirs) {
@@ -112,13 +114,19 @@ const guideText = `DSS 艺术工坊 · Art Studio（Windows x64 绿色便携版 
 2. 首次使用：下载引擎与模型
    - 提取控制图、局部精修和插帧还需要独立的 CPU 工具。安装 uv 后在 PowerShell 运行 .\\scripts\\install-media-tools.ps1，Python 与依赖均保存在工坊内。
    - 打开网页顶部「引擎与模型」：
-     * 支持 Tela (MiniMax-H3)、Krea2 (sd.cpp)、MOSS (MossInfer) 三大本地引擎；
-     * 若网络访问 GitHub / Hugging Face / Civitai 需要代理，先在页面顶部填入本机代理地址（如 http://127.0.0.1:7890）并点击「测试连通性」；
-     * 可直接点击「一键下载」，或点击「官方下载页」手动下载后放到界面提示的 data/models/ 对应子目录，点「重新扫描」即可识别。
+     * 上方单独列出三套引擎。显存可选 8、12、16 或 24 GB+，系统内存默认自动，也可手选 16、24、32、48 或 64 GB+。
+     * 适配模型随显存和内存一起筛选。同类有多款时，优先安装推荐型号。通用模型包括必需的解码器、MOSS 四步和 pi-H3 四步等权重。切档保留已安装文件。
+     * 8 GB 显存、约 56 GB 系统内存本机已实测。其余硬件组合待真机验证。控制图、超分和插帧专用模型在创作台按需补装。
+     * 8 GB 的 Krea2 NVFP4 适用于普通文生图，参考或叠加 LoRA 用 INT8。首次转换请安装 uv，在工坊目录运行 .\\scripts\\install-media-tools.ps1 -Nvfp4Only，预留 16 GB 磁盘。
+     * 可选 AI 审图在 PowerShell 运行 .\\scripts\\install-review.ps1，安装后重新扫描。修复还需 MOSS SFT 标准搭配。
+     * 若网络访问 GitHub / Hugging Face / Civitai 需要代理，先在「下载与引擎设置」填入本机代理地址（如 http://127.0.0.1:7890）并点击「测试连接」。
+     * 可直接点击「下载」，或在「详情」里打开来源页，手动下载后放到界面提示的目录，点「重新扫描」即可识别。
 
    - 在「创作台 → 一键出图」写一句话，点「生成一张」。完成后可从作品库复现配方。手动创作保留独立草稿。
-   - 「手动创作」的 8 GB 单张文生图可选择加速。Krea2 Turbo 使用 8 步，构图可能变化。MOSS 先启用四步 LoRA，会用到更多系统内存。
+   - 「手动创作」的 8 GB 单张文生图可选择加速。Krea2 Turbo INT8 使用 8 步，构图可能变化。MOSS 先启用四步 LoRA，会用到更多系统内存。
    - Krea2 参考图中，人设选「角色」，换人时另加「通用」原图。工坊会匹配身份编辑适配器，画风参考请单独使用。
+   - 画图时可选动态显存或 AI 审图。按需修复最多重画一次，原稿和修复版均保留，评分供人工挑选参考。
+   - 连续出图可在「引擎与模型 → 下载与引擎设置」开启常驻并勾选 MOSS。更换模型或闲置后释放，在创作台可设置连续张数。
 
 3. LoRA 中心与 Civitai 下载说明
    - 「LoRA 中心」支持本地 3:4 海报墙管理、拖拽 .safetensors 自动识别底模归位、以及 Civitai 精准底模在线浏览下载。
@@ -126,6 +134,7 @@ const guideText = `DSS 艺术工坊 · Art Studio（Windows x64 绿色便携版 
 
 4. 独立原型的 Agent 连接（MCP）。Nexus 整合版沿用原宿主配置。
    - 打开网页顶部「Agent 连接」，可直接一键复制适配当前绿色版路径的 MCP 配置，接入 Codex / Cursor / Antigravity / DeepSeek Harness 等客户端。
+   - 先用 art_capabilities 查看当前档位和缺件。art_generate 的 autoMemory 控制动态显存，aiReview 可填 select 或 repair。
    - MOSS 多图参考编辑会自动加载编辑适配器，强度为 1.0。缺少时请在「引擎与模型」安装。
    - 双图复刻默认使用 MossInfer 2.4.0 完整包里的 moss-server.exe。选「通用」或「姿势」的原图用于编辑，选「角色」的人设图单独提取外观。任务结束后程序自动退出。
    - 指定 engine="krea2" 时可使用单张「角色」或一张「通用」原图配一张「角色」人设图。单张文生图可用 accelerate8Gb=true 申请 8 GB 加速。

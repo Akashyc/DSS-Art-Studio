@@ -3,17 +3,19 @@ import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DATA_ROOT, DERIVED_ROOT, type EngineId } from '../config.js'
-import { getHardwareProfile, loadActiveHardwareProfile } from '../rules/hardware.js'
+import { getHardwareProfile, loadActiveHardwareProfile, type HardwareProfile } from '../rules/hardware.js'
+import { profileRequest } from '../rules/model-profiles.js'
 import { assertInsideRoot, renderPrompt, validateGenerationRequest, type GenerationRequest } from '../rules/validator.js'
 import { isMediaTool, kreaIdentityEdit } from '../rules/media-modes.js'
-import { krea2Adapter } from './engines/krea2.js'
+import { krea2Adapter, kreaResidentConfig } from './engines/krea2.js'
 import { checkVideo, mediaSource } from './engines/media.js'
-import { mossAdapter } from './engines/moss.js'
+import { canReuseMoss, canStartMossResident, mossAdapter } from './engines/moss.js'
 import { telaAdapter } from './engines/tela.js'
 import type { EngineAdapter, EngineDoctorResult, EngineRunContext } from './engines/types.js'
 import { residentManager } from './resident.js'
 import { prepareInputs } from './reference-inputs.js'
-import { checkResources, sampleSystemResources } from './resources.js'
+import { assessImage, requireReview } from './review.js'
+import { planMemory, sampleSystemResources, withMemoryTier, type MemoryDecision } from './resources.js'
 import { trainingManager } from './trainer.js'
 import { allocateVersionDir, artworkParams, getActiveOutputRoot, getArtworkVersion, saveArtworkMeta, type ArtworkVersion } from './versions.js'
 
@@ -25,19 +27,33 @@ export interface StudioTask {
   startedAt?: string
   finishedAt?: string
   status: TaskStatus
-  step: 'generate' | 'refine' | 'verify' | 'save'
+  step: 'generate' | 'review' | 'refine' | 'verify' | 'save'
+  memoryDecision?: MemoryDecision
   interrupted?: boolean
   attempts: number
   progress: number
   stage: string
   request: GenerationRequest
   hardwareProfileId: string
+  ramTierGb?: number | null
+  ramGb?: number
   logs: string[]
   error?: string
   version?: ArtworkVersion
   extraVersions?: ArtworkVersion[]
   dryRunOutput?: string
   commandPreview?: string
+}
+
+function hardwareSnapshot(profile: HardwareProfile) {
+  return { hardwareProfileId: profile.id, ramTierGb: profile.ramTierGb, ramGb: profile.ramGb }
+}
+
+function taskHardware(task: StudioTask) {
+  const profile = getHardwareProfile(task.hardwareProfileId, task.ramTierGb)
+  // 自动档保留提交时识别的内存。旧任务没有快照，按本机自动档恢复。
+  return task.ramTierGb == null && task.ramGb && Number.isSafeInteger(task.ramGb) && task.ramGb > 0
+    ? { ...profile, ramGb: task.ramGb } : profile
 }
 
 function inferProgressFromLine(line: string, mode: GenerationRequest['mode']): { progress?: number; stage?: string } {
@@ -89,11 +105,21 @@ const ADAPTERS: Record<EngineId, EngineAdapter> = {
 
 // The two stages share a queue slot, never model filenames, LoRAs or a GPU process.
 function refineRequest(request: GenerationRequest, source?: ArtworkVersion): GenerationRequest {
+  const auto = request.aiReview === 'repair'
+  const ghost = auto && source?.review?.defect === '重影'
+  const prompt = ghost ? request.prompt + '\n画面干净，人物轮廓完整，主体与背景分离，色彩和光照自然。'
+    : auto ? [request.prompt, '保留构图、画风和人物身份，仅修正以下问题。', source?.review?.repair].join('\n') : request.refinePrompt!
   return {
-    engine: 'moss', mode: source ? 'moss-img2img' : 'moss-txt2img', prompt: request.refinePrompt!,
-    width: request.width, height: request.height, steps: 20, cfg: 4, denoise: 0.32, seed: request.seed,
+    engine: 'moss', mode: source ? 'moss-img2img' : 'moss-txt2img', prompt,
+    width: source?.params.width ?? request.width, height: source?.params.height ?? request.height,
+    negativePrompt: ghost ? [request.negativePrompt, '重影，双重曝光，半透明，多余人物，多张脸，重复的五官，ghosting, double exposure, duplicated characters, collage'].filter(Boolean).join(', ') : undefined,
+    steps: 20, cfg: 4, denoise: ghost ? 0.86 : auto ? 0.52 : 0.32, seed: source?.params.seed ?? request.seed,
     canvasPath: source?.fullPath, sourceVersionId: source?.id, dryRun: request.dryRun
   }
+}
+
+function candidates(task: StudioTask) {
+  return task.version ? [task.version, ...(task.extraVersions ?? [])] : []
 }
 
 const historyDir = path.join(DATA_ROOT, 'tasks')
@@ -106,9 +132,10 @@ export class SingleGpuQueue extends EventEmitter {
   private pendingIds: string[] = []
   private activeId: string | null = null
   private lastEngine: EngineId | null = null
+  private lastProfile?: EngineRunContext['profile']
   private activeAbort: AbortController | null = null
 
-  constructor(private readonly sample = sampleSystemResources) {
+  constructor(private readonly sample = sampleSystemResources, private readonly assess = assessImage) {
     super()
     if (!fs.existsSync(historyDir)) return
     assertInsideRoot(historyDir, DATA_ROOT)
@@ -120,7 +147,7 @@ export class SingleGpuQueue extends EventEmitter {
         if (!task || task.id + '.json' !== file || !Array.isArray(task.logs) || typeof task.createdAt !== 'string' ||
             !task.request || !Number.isSafeInteger(task.attempts) ||
             !['queued', 'running', 'completed', 'failed', 'cancelled'].includes(task.status) ||
-            !['generate', 'refine', 'verify', 'save'].includes(task.step)) throw new Error()
+            !['generate', 'review', 'refine', 'verify', 'save'].includes(task.step)) throw new Error()
         if (pending?.length) this.pending.set(task.id, pending)
         if (task.status === 'queued' || task.status === 'running') {
           task.status = 'failed'
@@ -128,9 +155,15 @@ export class SingleGpuQueue extends EventEmitter {
           task.stage = '已中断'
           task.error = '服务重启，任务已中断。请核实原任务后手动重试。'
           task.finishedAt = new Date().toISOString()
-          if (pending?.length && pending.every((v) => this.saved(v, task.id))) {
+          if (task.step === 'save' && !pending && task.request.aiReview && task.version?.review?.selected) {
+            task.status = 'completed'
+            task.progress = 100
+            task.stage = 'AI 审图完成'
+            delete task.error
+            delete task.interrupted
+          } else if (pending?.length && pending.every((v) => this.saved(v, task.id))) {
             this.attachVersions(task, pending)
-            if (task.step !== 'refine') {
+            if (task.step === 'save') {
               task.status = 'completed'
               task.progress = 100
               task.stage = '已核实入库'
@@ -139,7 +172,7 @@ export class SingleGpuQueue extends EventEmitter {
             }
           }
         }
-        if (task.status === 'completed' && !task.request.dryRun && (!task.version || !this.saved(task.version, task.id))) {
+        if (task.status === 'completed' && !task.request.dryRun && !this.resultsIntact(task)) {
           task.status = 'unavailable'
           task.stage = '作品待核实'
           task.error = '任务曾完成，但未在当前作品库核实成品。请确认输出目录与原文件。'
@@ -170,7 +203,27 @@ export class SingleGpuQueue extends EventEmitter {
       fs.statSync(found.fullPath, { throwIfNoEntry: false })?.size === version.sizeBytes
   }
 
+  private resultsIntact(task: StudioTask) {
+    if (!task.version) return false
+    if (!task.request.aiReview) return this.saved(task.version, task.id)
+    const all = candidates(task)
+    if (all.length < (task.request.batchCount ?? 1) || !task.version.review?.selected) return false
+    try {
+      return all.every(v => v.review && v.sha256 && this.checkedSource(task, v))
+    } catch {
+      return false
+    }
+  }
+
   private attachVersions(task: StudioTask, versions: ArtworkVersion[]) {
+    if (task.request.aiReview) {
+      const all = [...candidates(task), ...versions]
+      task.version = all[0]
+      task.extraVersions = all.slice(1)
+      task.step = all.length < (task.request.batchCount ?? 1) ? 'generate' : 'review'
+      this.pending.delete(task.id)
+      return
+    }
     const prior = task.version
     task.version = versions[0]
     task.extraVersions = prior ? [prior] : versions.slice(1)
@@ -237,13 +290,14 @@ export class SingleGpuQueue extends EventEmitter {
     if (task.status === 'running' || task.status === 'queued') return task
     if (task.status !== 'failed') throw new Error('只能重试失败或中断的任务。')
     if (trainingManager.isRunning() && !task.request.dryRun) throw new Error('请等待训练完成后重试。')
-    const request = task.step === 'refine' ? refineRequest(task.request, task.version) : task.request
+    const profile = taskHardware(task)
+    const request = task.step === 'refine' ? profileRequest(refineRequest(task.request, task.version), profile) : task.request
     if (task.step === 'refine' && !task.request.dryRun) this.checkOriginal(task)
     if ((task.step === 'verify' || task.step === 'save') && !this.pending.has(id)) {
       throw new Error('未找到待核实的结果，请先检查作品库。')
     }
-    validateGenerationRequest(request, getHardwareProfile(task.hardwareProfileId))
-    const retry: StudioTask = { ...task, request: task.step === 'generate' ? prepareInputs(request) : task.request,
+    validateGenerationRequest(request, profile)
+    const retry: StudioTask = { ...task, ...hardwareSnapshot(profile), request: task.step === 'generate' ? prepareInputs(request) : task.request,
       attempts: task.attempts + 1, status: 'queued', interrupted: false,
       stage: '等待重试', error: undefined, progress: 0, startedAt: undefined, finishedAt: undefined,
       logs: [...task.logs.slice(-20), '[重试] 沿用原任务，保留已完成的作品。'] }
@@ -257,11 +311,17 @@ export class SingleGpuQueue extends EventEmitter {
   }
 
   private checkOriginal(task: StudioTask) {
-    if (!task.version || !this.saved(task.version, task.id)) throw new Error('原稿缺失或已更改，请核实作品版本。')
-    const file = mediaSource(task.version.fullPath, task.version.id)
-    if (task.version.sha256 && crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== task.version.sha256) {
+    if (!task.version) throw new Error('原稿缺失，请核实作品版本。')
+    return this.checkedSource(task, task.version)
+  }
+
+  private checkedSource(task: StudioTask, version: ArtworkVersion) {
+    if (!this.saved(version, task.id)) throw new Error('原稿缺失或已更改，请核实作品版本。')
+    const file = mediaSource(version.fullPath, version.id)
+    if (version.sha256 && crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== version.sha256) {
       throw new Error('原稿内容已更改，请核实作品版本。')
     }
+    return file
   }
 
   async doctorAll(): Promise<Record<EngineId, EngineDoctorResult>> {
@@ -279,13 +339,16 @@ export class SingleGpuQueue extends EventEmitter {
     }
     const profile = loadActiveHardwareProfile()
     validateGenerationRequest(request, profile)
+    request = profileRequest(request, profile)
+    validateGenerationRequest(request, profile)
+    if (request.aiReview) requireReview(request.aiReview === 'repair' ? profile : undefined)
     request = prepareInputs(request)
 
     const single = isMediaTool(request.mode) || request.mode === 'tela-video-edit' || request.mode === 'tela-video'
     const seeded = !isMediaTool(request.mode) || request.mode === 'tela-seedvr2'
     request = { ...request, seed: seeded ? (request.seed && request.seed > 0 ? request.seed : crypto.randomInt(1, 2147483640)) : undefined }
     const batchCount = single ? 1 : Math.max(1, Math.min(8, Math.round(request.batchCount || 1)))
-    const canMultiEnqueue = batchCount > 1 && !request.dryRun &&
+    const canMultiEnqueue = batchCount > 1 && !request.dryRun && !request.aiReview &&
       (request.engine !== 'krea2' || Boolean(request.controlType) || kreaIdentityEdit(request))
 
     if (canMultiEnqueue) {
@@ -302,7 +365,7 @@ export class SingleGpuQueue extends EventEmitter {
           progress: 0,
           stage: `排队等待显卡（第 ${i + 1}/${batchCount} 张）...`,
           request: subReq,
-          hardwareProfileId: profile.id,
+          ...hardwareSnapshot(profile),
           logs: [`[队列] 已提交 ${request.engine.toUpperCase()} · ${request.mode}（连抽第 ${i + 1}/${batchCount} 张 · seed=${baseSeed + i}）`]
         }
         if (i === 0) firstTask = task
@@ -324,9 +387,9 @@ export class SingleGpuQueue extends EventEmitter {
       progress: 0,
       stage: '排队等待显卡...',
       request: { ...request, prompt: request.prompt ?? '', batchCount },
-      hardwareProfileId: profile.id,
+      ...hardwareSnapshot(profile),
       logs: [
-        `[队列] 已提交 ${request.engine.toUpperCase()} · ${request.mode}${batchCount > 1 ? ` · 单次连续 ${batchCount} 张` : ''}（档位：${profile.name}）`
+        `[队列] 已提交 ${request.engine.toUpperCase()} · ${request.mode}${batchCount > 1 ? ` · 单次连续 ${batchCount} 张` : ''}（${profile.name} · ${profile.ramGb} GB 内存）`
       ]
     }
     this.persist(task)
@@ -386,6 +449,11 @@ export class SingleGpuQueue extends EventEmitter {
       saveArtworkMeta(version)
     }
     this.attachVersions(task, versions)
+    if (task.request.aiReview) {
+      task.logs.push('[审图] 已保留作品 ' + versions.map(v => v.id).join('、'))
+      this.persist(task)
+      return
+    }
     if (task.step === 'refine') {
       task.stage = 'Krea2 原稿已保存，等待 MOSS 精修'
       task.progress = 50
@@ -395,11 +463,68 @@ export class SingleGpuQueue extends EventEmitter {
     for (const version of versions) this.emit('gallery-changed', version)
   }
 
+  private async reviewCandidates(task: StudioTask, signal: AbortSignal) {
+    const all = candidates(task)
+    const count = task.request.batchCount ?? 1
+    const repaired = all.length > count
+    if (all.length < count || all.length > count + 1) throw new Error('审图候选数量不符，请核实原稿。')
+    requireReview()
+    for (const [i, version] of all.entries()) {
+      signal.throwIfAborted()
+      const file = this.checkedSource(task, version)
+      if (version.review) continue
+      task.stage = i === count ? 'AI 正在复审修复版' : `AI 正在审图（${i + 1}/${count}）`
+      task.progress = i === count ? 95 : 60 + Math.round(i / count * 20)
+      this.emit('task', task)
+      let result = await this.assess(file, task.request.prompt, signal)
+      if (i === count && !result.repair && task.version?.review?.defect === '重影') {
+        signal.throwIfAborted()
+        task.stage = 'AI 正在放大检查修复版的残影'
+        this.emit('task', task)
+        const close = await this.assess(file, task.request.prompt, signal, true)
+        if (close.repair || close.score < result.score) result = close
+      }
+      signal.throwIfAborted()
+      this.checkedSource(task, version)
+      version.review = { ...result, index: i + 1, count, selected: false,
+        repairedFrom: i === count ? version.sourceVersionId : undefined }
+      saveArtworkMeta(version)
+      task.logs.push('[审图] ' + version.id + ' · ' + result.score + ' 分 · ' + result.reason)
+      this.persist(task)
+    }
+    // 同分时优先无需修复的版本，其次保留原来的顺序。修复版也必须参加评分。
+    const [best, ...others] = all.sort((a, b) => b.review!.score - a.review!.score ||
+      Number(!!a.review!.repair) - Number(!!b.review!.repair))
+    for (const version of all) {
+      this.checkedSource(task, version)
+      version.review!.selected = version === best
+      saveArtworkMeta(version)
+    }
+    task.version = best
+    task.extraVersions = others
+    const repair = !repaired && task.request.aiReview === 'repair' && best.review!.repair
+    task.step = repair ? 'refine' : 'save'
+    task.stage = repair ? 'AI 已选定原稿，等待 MOSS 修复' : 'AI 审图完成'
+    task.logs.push('[审图] 推荐 ' + best.id + (repair ? '，修复建议 ' + repair : ''))
+    if (repair) this.persist(task)
+  }
+
   private async runStep(task: StudioTask, signal: AbortSignal, tempDir: string) {
-    const profile = getHardwareProfile(task.hardwareProfileId)
+    const selected = taskHardware(task)
+    if (task.step === 'review') return this.reviewCandidates(task, signal)
     const refine = task.step === 'refine'
     if (refine && !task.request.dryRun) this.checkOriginal(task)
-    const request = refine ? refineRequest(task.request, task.version) : task.request
+    let request = refine ? profileRequest(refineRequest(task.request, task.version), selected) : task.request
+    const profile = request.memoryTierGb ? withMemoryTier(selected, getHardwareProfile('vram-' + request.memoryTierGb + 'g', selected.ramTierGb)) : selected
+    const reviewing = !!task.request.aiReview && !task.request.dryRun
+    const count = task.request.batchCount ?? 1
+    const generated = reviewing ? candidates(task).length : 0
+    if (reviewing && !refine && task.step === 'generate') {
+      // 每张入库后再画下一张。取消或中断后可从缺的那张继续，显存也逐张重新判断。
+      request = { ...request, batchCount: 1, seed: request.seed! + generated }
+      task.stage = `正在生成候选图（${generated + 1}/${count}）`
+      this.emit('task', task)
+    }
     const ctx: EngineRunContext = {
       taskId: task.id, request, profile, outputDir: tempDir, tempDir, signal,
       onLog: (line) => {
@@ -407,10 +532,13 @@ export class SingleGpuQueue extends EventEmitter {
         if (task.logs.length > 300) task.logs.shift()
         const inferred = inferProgressFromLine(line, request.mode)
         if (inferred.progress !== undefined) {
-          const progress = task.request.refinePrompt ? Math.round(inferred.progress / 2) + (refine ? 50 : 0) : inferred.progress
+          const progress = reviewing
+            ? Math.round(refine ? 80 + inferred.progress * 0.14 : (generated * 100 + inferred.progress) * 0.6 / count)
+            : task.request.refinePrompt ? Math.round(inferred.progress / 2) + (refine ? 50 : 0) : inferred.progress
           task.progress = Math.max(task.progress, progress)
         }
-        if (inferred.stage) task.stage = inferred.stage
+        if (inferred.stage) task.stage = !reviewing ? inferred.stage :
+          (refine ? 'MOSS 修复 · ' : `候选 ${generated + 1}/${count} · `) + inferred.stage
         this.emit('task', task)
       }
     }
@@ -419,10 +547,17 @@ export class SingleGpuQueue extends EventEmitter {
       await this.saveResults(task, ctx, pending)
       return
     }
-    validateGenerationRequest(request, profile)
+    validateGenerationRequest(request, selected)
     const resident = residentManager.getStatus().activeEngine
+    const last = this.lastProfile
+    const sameHardware = last && last.id === profile.id && last.ramGb === profile.ramGb && last.ramTierGb === profile.ramTierGb &&
+      (request.autoMemory || last.vramGb === profile.vramGb)
+    const previous = request.autoMemory && resident === request.engine && sameHardware ? last : profile
+    const krea = kreaResidentConfig(request, previous)
+    const reusable = !!sameHardware && (resident === 'moss' ? canReuseMoss(request, previous) :
+      resident === 'krea2' ? !!krea && residentManager.canReuseKrea2(krea) : resident === request.engine && !request.textEncoderFile)
     if (!request.dryRun && resident && (resident !== request.engine || request.accelerate8Gb || isMediaTool(request.mode) ||
-        request.mode === 'tela-video-edit' || request.mode === 'tela-video' || request.refPaths?.length)) {
+        request.mode === 'tela-video-edit' || request.mode === 'tela-video' || request.refPaths?.length || !reusable)) {
       ctx.onLog(`[调度] 正在释放 ${resident} 常驻模型的显存…`)
       await residentManager.unloadAll('切换至 ' + request.engine)
       await new Promise((r) => setTimeout(r, 800))
@@ -431,14 +566,26 @@ export class SingleGpuQueue extends EventEmitter {
       await new Promise((r) => setTimeout(r, 1200))
     }
     signal.throwIfAborted()
-    const warning = checkResources(await this.sample(), profile, request, residentManager.getStatus().activeEngine === request.engine)
+    const resources = await this.sample()
+    const warm = reusable && residentManager.getStatus().activeEngine === request.engine
+    const { request: actual, profile: appliedProfile, warning, decision } =
+      planMemory(resources, warm ? previous : profile, request, warm, !!krea || canStartMossResident(request, profile))
+    request = ctx.request = actual
+    ctx.profile = appliedProfile
+    if (decision) {
+      task.memoryDecision = decision
+      ctx.onLog('[动态显存] ' + decision.reason)
+    }
     if (warning) ctx.onLog('[预检] ' + warning)
     signal.throwIfAborted()
     const output = request.dryRun ? undefined : allocateVersionDir()
     if (output) ctx.outputDir = output.dir
     const started = Date.now()
     const result = await ADAPTERS[request.engine].run({ ...ctx, request: { ...request, prompt: renderPrompt(request) } })
-    this.lastEngine = request.engine
+    if (!request.dryRun) {
+      this.lastEngine = request.engine
+      this.lastProfile = appliedProfile
+    }
     task.commandPreview = [refine && task.commandPreview, result.commandPreview].filter(Boolean).join('\n')
     if (request.dryRun) {
       if (!result.dryRunOnly) throw new Error('预检返回了异常结果。')
@@ -460,9 +607,9 @@ export class SingleGpuQueue extends EventEmitter {
         id: dest.id, taskId: task.id, createdAt: new Date().toISOString(), engine: request.engine, mode: request.mode,
         mediaType: result.mediaType, filename, relativePath: path.relative(dest.root, fullPath).replace(/\\/g, '/'),
         fullPath, sizeBytes: fs.statSync(assertInsideRoot(file, output.dir)).size, durationMs: Date.now() - started,
-        sha256: request.refinePrompt ? crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') : undefined,
+        sha256: request.refinePrompt || reviewing ? crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') : undefined,
         prompt: request.prompt, ...artworkParams(request, result, i), sourceVersionId: request.sourceVersionId,
-        engineCommand: result.commandPreview
+        ...hardwareSnapshot(selected), memoryDecision: decision, engineCommand: result.commandPreview
       }
     })
     this.pending.set(task.id, versions)
@@ -491,10 +638,10 @@ export class SingleGpuQueue extends EventEmitter {
       do {
         this.activeAbort.signal.throwIfAborted()
         await this.runStep(task, this.activeAbort.signal, tempDir)
-      } while (task.step === 'refine')
+      } while (task.step === 'refine' || task.step === 'review' || task.step === 'generate')
       task.progress = 100
       task.status = 'completed'
-      task.stage = task.request.dryRun ? '预检通过' : '生成完成'
+      task.stage = task.request.dryRun ? '预检通过' : task.request.aiReview ? 'AI 审图完成' : '生成完成'
       task.logs.push(task.version ? `[交付] 已保存作品版本 ${task.version.id}。` : '[预检] 参数与模型检查完成（未实际生成文件）。')
     } catch (err) {
       task.status = this.activeAbort.signal.aborted ? 'cancelled' : 'failed'
@@ -516,6 +663,9 @@ export class SingleGpuQueue extends EventEmitter {
       }
       this.activeId = null
       this.activeAbort = null
+      if (task.request.aiReview) {
+        for (const version of candidates(task).reverse()) this.emit('gallery-changed', version)
+      }
       this.emit('task', task)
       void this.pump()
     }

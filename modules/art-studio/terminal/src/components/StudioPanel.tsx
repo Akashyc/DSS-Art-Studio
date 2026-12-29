@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
 import {
-  CONTROL_LABELS, REF_ROLES, MEDIA_TOOLS, MOSS_FOUR_STEP, accelerationIssue, h3FrameCount,
-  isKreaReferenceLora, isMediaTool, isMossEditLora, isMossFourStep, kreaIdentityEdit, kreaReferencePlan,
+  CONTROL_LABELS, REF_ROLES, MEDIA_TOOLS, MOSS_FOUR_STEP, KREA_NVFP4, accelerationIssue, h3FrameCount, nvfp4Issue,
+  isKreaReferenceLora, isMediaTool, isMossEditLora, isMossFourStep, isReviewMode, kreaIdentityEdit, kreaReferencePlan,
   mossEditFile, mossPortraitPair, withMossEdit, type ControlType, type ReferenceRole
 } from '../../../rules/media-modes'
 import type {
@@ -20,7 +20,9 @@ import type { UseLoraPayload } from './LoraCenterPanel'
 import { LoraPickerModal } from './LoraPickerModal'
 import { RefCropModal } from './RefCropModal'
 import { TaskQueueSidebar } from './TaskQueueSidebar'
+import { AssetItem } from './AssetLibrary'
 import { QuickDraw } from './QuickDraw'
+import { DrawingOptions, drawingOptionError, type ReviewMode } from './DrawingOptions'
 
 export interface ChainedInput {
   engine: EngineId
@@ -46,7 +48,7 @@ interface StudioPanelProps {
   replayVersion: ArtworkVersion | null
   onConsumeReplay: () => void
   onToast: (msg: string) => void
-  onGoAssets: () => void
+  onGoAssets: (assetId: string) => void
   onPreviewImage: (img: LightboxImage) => void
   isActiveTab?: boolean
 }
@@ -160,6 +162,9 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   const [seed, setSeed] = useState(0)
   const [batchCount, setBatchCount] = useState(1)
   const [accelerate8Gb, setAccelerate8Gb] = useState(false)
+  const [autoMemory, setAutoMemory] = useState(false)
+  const [memoryTierGb, setMemoryTier] = useState<number>()
+  const [aiReview, setReview] = useState<ReviewMode>('')
   const [referenceMaxEdge, setReferenceMaxEdge] = useState<number>(1024)
   const [cropRefIdx, setCropRefIdx] = useState<number | null>(null)
   const [frames, setFrames] = useState(73)
@@ -254,12 +259,18 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     return `${m}分 ${s}s`
   }
 
-  const enginePresets = useMemo(
-    () => (inventory?.presets || []).filter((p) => p.engine === engine &&
-      (p.id === 'tela-h3-edit-8step') === (engine === 'tela' && videoEdit)),
-    [inventory, engine, videoEdit]
-  )
+  const h3Reference = refInputs.length > 0 || (videoMode && !!(firstFrame || lastFrame || extension))
+  const h3Sound = mode === 'tela-video' && audioMode === 'sync'
+  const enginePresets = useMemo(() => {
+    const presets = (inventory?.presets || []).filter((p) => p.engine === engine &&
+      (p.id.startsWith('tela-h3-edit-8step')) === (engine === 'tela' && videoEdit))
+    if (engine !== 'tela' || videoEdit || (!h3Reference && !h3Sound)) return presets
+    const extra = [h3Reference && 'tela-h3-video-vae', h3Sound && 'tela-h3-audio-vae']
+      .filter((id): id is string => !!id && !inventory?.catalog.some(c => c.entry.id === id && c.installed))
+    return presets.map(p => ({ ...p, ready: p.ready && !extra.length, missingAssetIds: [...p.missingAssetIds, ...extra] }))
+  }, [inventory, engine, videoEdit, h3Reference, h3Sound])
   const localModels = inventory?.localModels[engine]
+  const eligible = enginePresets.filter(p => p.diffusionFile !== KREA_NVFP4 || mode !== 'krea2-ref')
   const mossRefEdit = engine === 'moss' && mode === 'moss-ref-edit'
   const refPaths = supportsRef ? refInputs.map((r) => r.path) : []
   const refRoles = supportsRef ? refInputs.map((r) => r.role || '通用') : undefined
@@ -281,7 +292,9 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     ? kreaReferencePlan({ ...reference, loras: manual }, selectableLoras) : undefined
   const enabledLoras = kreaPlan?.loras ?? manual
   const autoLora = kreaPlan?.auto
-  const showAcceleration = accelerate8Gb || (hardware?.vramGb === 8 && (mode === 'krea2-txt2img' || mode === 'moss-txt2img'))
+  const nvfp4 = diffusionFile.toLowerCase() === KREA_NVFP4
+  const showAcceleration = accelerate8Gb || (!nvfp4 && hardware?.vramGb === 8 && (mode === 'krea2-txt2img' || mode === 'moss-txt2img'))
+  const optionError = drawingOptionError(inventory, autoMemory, aiReview)
   const accelerationError = !inventory?.drawingFeatures?.accelerate8Gb
     ? '当前服务尚未加载 8 GB 加速，请重启工坊服务并刷新页面。'
     : accelerationIssue({
@@ -302,17 +315,33 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     setLoras(prev => prev.map(l => isMossFourStep(l.file) ? { ...l, enabled: false } : l))
   }
   const leaveDrawingMode = () => {
+    setShowBatch(false)
+    setMemoryTier(undefined)
+    setAutoMemory(false)
+    setReview('')
     if (accelerate8Gb && mossStandard) restoreMossSteps()
     else setAccelerate8Gb(false)
   }
   const unusedReference = mode.endsWith('-txt2img') && manual.some(l => isMossEditLora(l.file) || isKreaReferenceLora(l.file))
     ? '文生图不读取参考图，请停用参考适配器，或切回参考模式。' : ''
-  const conflict = unusedReference || kreaPlan?.error || (identity && !inventory?.drawingFeatures?.kreaIdentity
+  const precisionError = !media && nvfp4Issue({ mode, prompt, diffusionFile, textEncoderFile, vaeFile, width, height, loras: enabledLoras })
+  const conflict = precisionError || unusedReference || kreaPlan?.error || (identity && !inventory?.drawingFeatures?.kreaIdentity
     ? '当前服务尚未加载 Krea2 身份编辑，请重启工坊服务并刷新页面。' : '') || (accelerate8Gb ? accelerationError : '')
-  const submitDisabled = submitting || uploadingOriginal || uploadingRefs || maskBlocked || editBlocked || !!conflict
+  const submitDisabled = !inventory || !hardware || submitting || uploadingOriginal || uploadingRefs || maskBlocked || editBlocked || !!conflict || !!optionError
 
-  // Sync defaults when user manually switches engine
+  const profileId = inventory?.profileId ? inventory.profileId + '/' + (inventory.ramTierGb ?? 'auto') : hardware?.id
+  const previousProfile = useRef(profileId)
   useEffect(() => {
+    const changedTier = previousProfile.current && profileId !== previousProfile.current
+    previousProfile.current = profileId
+    if (changedTier) {
+      setAccelerate8Gb(false)
+      setMemoryTier(undefined)
+      if (pairingMode === 'custom') {
+        if (engine === 'tela') keepReplaySize.current = true
+        return
+      }
+    }
     if (skipNextEngineResetRef.current) {
       skipNextEngineResetRef.current = false
       return
@@ -321,7 +350,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     if (!ENGINE_META[engine].modes.some((m) => m.id === mode)) {
       setMode(firstMode)
     }
-    const preset = enginePresets.find((p) => p.ready) || enginePresets[0]
+    const preset = eligible.find((p) => p.ready) || eligible[0]
     if (preset) {
       setSelectedPresetId(preset.id)
       setDiffusionFile(preset.diffusionFile)
@@ -329,7 +358,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
       setVaeFile(preset.vaeFile || '')
       setSteps(preset.defaultSteps)
       setCfg(preset.defaultCfg)
-      setLoras(manualLoras(mode, preset.defaultLoras || []))
+      if (!changedTier || engine === 'tela' || accelerate8Gb) setLoras(manualLoras(mode, preset.defaultLoras || []))
     }
     if (hardware) {
       if (engine === 'tela') {
@@ -344,7 +373,19 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
         setHeight(hardware.moss.defaultHeight)
       }
     }
-  }, [engine, enginePresets.length, videoEdit])
+  }, [engine, enginePresets.length, videoEdit, profileId])
+
+  // NVFP4 has no reference or LoRA inputs. Keep the draft when switching back to the full stack.
+  useEffect(() => {
+    if (pairingMode !== 'recommended' || !nvfp4 || (mode !== 'krea2-ref' && !manual.length)) return
+    const full = enginePresets.find(p => p.engine === 'krea2' && p.diffusionFile !== KREA_NVFP4)
+    if (full) {
+      setSelectedPresetId(full.id)
+      setDiffusionFile(full.diffusionFile)
+      setTextEncoderFile(full.textEncoderFile || '')
+      setVaeFile(full.vaeFile || '')
+    }
+  }, [mode, pairingMode, nvfp4, manual.length, enginePresets])
 
   // Update recommended video size when switching to tela-video
   useEffect(() => {
@@ -359,7 +400,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
       setWidth(hardware.tela.defaultImageWidth)
       setHeight(hardware.tela.defaultImageHeight)
     }
-  }, [mode, hardware])
+  }, [mode, hardware?.id])
 
   // Receive chained version from Gallery
   useEffect(() => {
@@ -401,7 +442,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     }
     if (pendingLora.engine !== engine) {
       skipNextEngineResetRef.current = true
-      setAccelerate8Gb(false)
+      leaveDrawingMode()
     }
     setEngine(pendingLora.engine)
     setLoras((prev) => {
@@ -437,6 +478,9 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     if (!replayVersion) return
     setQuick(false)
     const p = replayVersion.params as Record<string, unknown>
+    setAutoMemory(false)
+    setMemoryTier(typeof p.memoryTierGb === 'number' ? p.memoryTierGb : undefined)
+    setReview('')
     setAccelerate8Gb(p.accelerate8Gb === true)
     replayProjection.current = typeof p.mmprojFile === 'string' && typeof p.textEncoderFile === 'string'
       ? { encoder: p.textEncoderFile, file: p.mmprojFile } : null
@@ -494,7 +538,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     if (typeof p.denoise === 'number') setDenoise(p.denoise)
     if (typeof p.referenceMaxEdge === 'number') setReferenceMaxEdge(p.referenceMaxEdge)
     const targetEnginePresets = (inventory?.presets || []).filter((pr) =>
-      pr.engine === replayVersion.engine && (pr.id === 'tela-h3-edit-8step') === (replayVersion.mode === 'tela-video-edit'))
+      pr.engine === replayVersion.engine && (pr.id.startsWith('tela-h3-edit-8step')) === (replayVersion.mode === 'tela-video-edit'))
     const matchedPreset =
       (typeof p.presetId === 'string' && p.presetId !== 'custom'
         ? targetEnginePresets.find((pr) => pr.id === p.presetId)
@@ -529,7 +573,9 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     }
     setLoras(manualLoras(replayVersion.mode, Array.isArray(p.loras) ? p.loras : matchedPreset?.defaultLoras || [])
       .map(({ file, strength, enabled }) => ({ file, strength, enabled: enabled !== false })))
-    const isRecommended = Boolean((p.presetId && p.presetId !== 'custom') || (!p.diffusionFile && matchedPreset))
+    const isRecommended = matchedPreset && (!p.diffusionFile || (p.presetId === matchedPreset.id &&
+      p.diffusionFile === matchedPreset.diffusionFile && (!p.textEncoderFile || p.textEncoderFile === matchedPreset.textEncoderFile) &&
+      (!p.vaeFile || p.vaeFile === matchedPreset.vaeFile)))
     setPairingMode(isRecommended ? 'recommended' : 'custom')
     if (matchedPreset) setSelectedPresetId(matchedPreset.id)
     onConsumeReplay()
@@ -562,6 +608,9 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
 
   const applyRecipe = (r: StudioRecipe) => {
     if (r.engine !== engine) skipNextEngineResetRef.current = true
+    setAutoMemory(r.autoMemory === true && !r.accelerate8Gb && r.mode.endsWith('-txt2img'))
+    setMemoryTier(r.memoryTierGb)
+    setReview('')
     setAccelerate8Gb(r.accelerate8Gb === true)
     if (r.accelerate8Gb === true) {
       setBatchCount(1)
@@ -581,7 +630,9 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     if (r.vaeFile) setVaeFile(r.vaeFile)
     setLoras(manualLoras(r.mode, r.loras || []).map((l) => ({ file: l.file, strength: l.strength, enabled: l.enabled !== false })))
     if (r.promptTemplate) setPrompt(r.promptTemplate)
-    setPairingMode(r.presetId && r.presetId !== 'custom' ? 'recommended' : 'custom')
+    const matches = inventory?.presets.some(p => p.id === r.presetId && p.diffusionFile === r.diffusionFile &&
+      (!r.textEncoderFile || p.textEncoderFile === r.textEncoderFile) && (!r.vaeFile || p.vaeFile === r.vaeFile))
+    setPairingMode(matches ? 'recommended' : 'custom')
     if (r.presetId && r.presetId !== 'custom') setSelectedPresetId(r.presetId)
     onToast(`已载入配方：${r.name}`)
   }
@@ -594,6 +645,8 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
         engine,
         mode,
         accelerate8Gb: accelerate8Gb || undefined,
+        autoMemory: autoMemory || undefined,
+        memoryTierGb,
         presetId: pairingMode === 'recommended' ? selectedPresetId : 'custom',
         diffusionFile: diffusionFile || undefined,
         textEncoderFile: textEncoderFile || undefined,
@@ -644,6 +697,9 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     seed,
     batchCount: videoMode || chainRefine ? 1 : batchCount,
     accelerate8Gb: accelerate8Gb || undefined,
+    autoMemory: autoMemory || undefined,
+    memoryTierGb,
+    aiReview: aiReview || undefined,
     controlType: controlChoice || undefined,
     refinePrompt: chainRefine ? refinePrompt.trim() : undefined,
     localRefine: mode === 'moss-inpaint' && localRefine,
@@ -674,6 +730,8 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   }
 
   const handleBatchSubmit = async () => {
+    if (!inventory || !hardware) return onToast('正在检查本机模型，请稍候。')
+    if (optionError) return onToast(optionError)
     if (conflict) return onToast(conflict)
     if (editBlocked) return onToast(editHint)
     if (maskBlocked) return onToast('请先保存当前选区，确认蒙版加载成功。')
@@ -711,11 +769,14 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   }
 
   const activePreset = enginePresets.find((p) => p.id === selectedPresetId)
+  const goToAssets = () => onGoAssets(activePreset?.missingAssetIds[0] ?? '')
 
   const applyPreset = (id: string) => {
+    setMemoryTier(undefined)
     setSelectedPresetId(id)
     const p = enginePresets.find((x) => x.id === id)
     if (!p) return
+    if (p.diffusionFile === KREA_NVFP4) setAccelerate8Gb(false)
     setDiffusionFile(p.diffusionFile)
     setTextEncoderFile(p.textEncoderFile || '')
     setVaeFile(p.vaeFile || '')
@@ -876,6 +937,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   const toolInput = (inputIsVideo ? acceptsVideo : acceptsImage) ? selectedInput : null
   const parentId = media || videoEdit ? toolInput?.sourceVersionId : sourceVersionId
   const handleSubmit = async (dryRun: boolean) => {
+    if (optionError) return onToast(optionError)
     if (conflict) return onToast(conflict)
     if (editBlocked) return onToast(editHint)
     if (maskBlocked) return onToast('请先保存当前选区，确认蒙版加载成功。')
@@ -884,7 +946,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
       return onToast(videoOnly ? '请先选择视频并等待上传完成。' : '请先选择可用的原图或原片。')
     }
     if (oldService) return onToast('当前服务尚未加载此功能，请重启工坊服务后刷新页面。')
-    if (assetId && !toolModel?.installed) return onToast('请在「引擎与模型」中安装' + (toolModel?.entry.name || '对应模型') + '。')
+    if (assetId && !toolModel?.installed) return onToast('请先安装下方的' + (toolModel?.entry.name || '对应模型') + '。')
     if (chainRefine && !refinePrompt.trim()) return onToast('请填写 MOSS 精修指令。')
     return submitTask(taskFields(dryRun))
   }
@@ -964,7 +1026,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                 <h2 className="card-title">欢迎使用 DSS 艺术工坊 · 3 步快速上手</h2>
                 <p className="card-sub">当前尚未检测到已安装的本地推理引擎，按下面 3 步即可开始本机出图：</p>
               </div>
-              <button type="button" className="btn btn-sm btn-primary" onClick={onGoAssets}>
+              <button type="button" className="btn btn-sm btn-primary" onClick={goToAssets}>
                 立即前往「引擎与模型」→
               </button>
             </div>
@@ -986,14 +1048,14 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                 className={`engine-btn ${engine === id ? 'active' : ''}`}
                 onClick={() => {
                   if (id !== engine && videoEdit) setRefInputs([])
-                  if (id !== engine) setAccelerate8Gb(false)
+                  if (id !== engine) leaveDrawingMode()
                   setEngine(id)
                 }}
               >
                 <div className="engine-btn-top">
                   <span className="engine-name">{ENGINE_META[id].title}</span>
                   <span className={`badge ${ready ? 'badge-ok' : 'badge-warn'}`}>
-                    {ready ? '引擎就绪' : '缺引擎包'}
+                    {!inventory ? '正在校验…' : ready ? '引擎就绪' : '缺引擎包'}
                   </span>
                 </div>
                 <div className="engine-desc">{ENGINE_META[id].subtitle}</div>
@@ -1007,7 +1069,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
             <div>
               <h2 className="card-title">{ENGINE_META[engine].title} · 创作参数</h2>
               <p className="card-sub">
-                当前硬件档位：{hardware?.name || '8 GB 显存 · 轻量串行档'}
+                {hardware?.name || '正在读取…'}{hardware?.ramGb && ` · 系统内存 ${hardware.ramGb} GB`}
                 {parentId ? ` · 承接作品版本 ${parentId}` : ''}
               </p>
             </div>
@@ -1038,7 +1100,13 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                 <button
                   type="button"
                   className={`seg-btn ${pairingMode === 'recommended' ? 'active' : ''}`}
-                  onClick={() => setPairingMode('recommended')}
+                  onClick={() => {
+                    if (pairingMode === 'custom') {
+                      const next = eligible.find(p => p.id === selectedPresetId) ?? eligible.find(p => p.ready) ?? eligible[0]
+                      if (next) applyPreset(next.id)
+                    }
+                    setPairingMode('recommended')
+                  }}
                 >
                   推荐搭配
                 </button>
@@ -1059,7 +1127,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   value={selectedPresetId}
                   onChange={(e) => applyPreset(e.target.value)}
                 >
-                  {enginePresets.map((p) => (
+                  {eligible.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.ready ? '✓ ' : '⚠ '} {p.name}
                     </option>
@@ -1069,7 +1137,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   <div style={{ marginTop: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
                     <span style={{ fontSize: 12, color: 'var(--text-dim)' }}>{activePreset.description}</span>
                     {!activePreset.ready && (
-                      <button type="button" className="btn btn-sm" onClick={onGoAssets}>
+                      <button type="button" className="btn btn-sm" onClick={goToAssets}>
                         去补齐缺失组件 ({activePreset.missingAssetIds.length})
                       </button>
                     )}
@@ -1234,7 +1302,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                       min={1}
                       max={8}
                       value={batchCount}
-                      onChange={(e) => setBatchCount(Math.max(1, Math.min(8, Number(e.target.value) || 1)))}
+                      onChange={(e) => setBatchCount(Math.max(1, Math.min(8, Math.round(Number(e.target.value) || 1))))}
                     />
                   </div>
                   <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
@@ -1437,13 +1505,13 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
           )}
 
           {oldService && <p className="badge badge-warn">当前服务尚未加载此功能，请重启工坊服务后刷新页面。</p>}
-          {toolModel && !toolModel.installed && (
-            <button type="button" className="btn btn-sm" onClick={onGoAssets}>去安装{toolModel.entry.name}</button>
+          {inventory && toolModel && !toolModel.installed && (
+            <AssetItem inventory={inventory} item={toolModel} onToast={onToast} />
           )}
 
           {engine === 'krea2' && !media && (
             <div className="field">
-              <label className="field-label"><span><input type="checkbox" checked={refining} onChange={(e) => setRefining(e.target.checked)} /> 出图后交给 MOSS 精修</span></label>
+              <label className="field-label"><span><input type="checkbox" checked={refining} disabled={!!aiReview} onChange={(e) => setRefining(e.target.checked)} /> 出图后交给 MOSS 精修{aiReview && '（先关闭 AI 审图）'}</span></label>
               {refining && <>
                 <textarea className="textarea" value={refinePrompt} placeholder="描述精修后的画面和需要保留的细节"
                   onChange={(e) => setRefinePrompt(e.target.value)} />
@@ -1646,7 +1714,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                 </div>
               )}
               {kreaPlan?.error && (
-                <button type="button" className="btn btn-sm" onClick={onGoAssets}>前往引擎与模型</button>
+                <button type="button" className="btn btn-sm" onClick={() => onGoAssets(refRoles?.includes('角色') ? 'krea2-identity-edit-v2' : 'krea2-style-lora')}>前往引擎与模型</button>
               )}
 
               {isKreaTurboHighSteps && (
@@ -1727,7 +1795,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   ) : (
                     <>
                       <span>{editHint}</span>
-                      {inventory && <button type="button" className="btn btn-sm" onClick={onGoAssets}>前往引擎与模型</button>}
+                      {inventory && <button type="button" className="btn btn-sm" onClick={() => onGoAssets('moss-edit-lora')}>前往引擎与模型</button>}
                     </>
                   )}
                 </div>
@@ -1885,11 +1953,29 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
             )
           })()}
 
+          {memoryTierGb && <p className="card-sub">沿用原作的 {memoryTierGb} GB 显存策略。<button type="button"
+            className="btn btn-sm" onClick={() => setMemoryTier(undefined)}>恢复当前档位</button></p>}
+          <DrawingOptions autoMemory={autoMemory}
+            onMemory={mode.endsWith('-txt2img') ? value => {
+              setAutoMemory(value)
+              setMemoryTier(undefined)
+              if (value) setAccelerate8Gb(false)
+            } : undefined}
+            aiReview={aiReview} count={batchCount} error={optionError}
+            onReview={isReviewMode(mode) && !chainRefine ? value => {
+              setReview(value)
+              if (value) setShowBatch(false)
+            } : undefined} />
+
+          {!supportsRef && conflict && <p role="alert" className="card-sub">{conflict}</p>}
           {showAcceleration && (
             <div className="field">
               <label className="local-refine-option">
                 <input type="checkbox" checked={accelerate8Gb} disabled={!accelerate8Gb && !!accelerationError}
-                  onChange={e => setAccelerate8Gb(e.target.checked)} />
+                  onChange={e => {
+                    setAccelerate8Gb(e.target.checked)
+                    if (e.target.checked) { setAutoMemory(false); setMemoryTier(undefined) }
+                  }} />
                 8 GB 加速 · 单张文生图
               </label>
               <p className="card-sub">
@@ -1902,7 +1988,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
               {mossStandard && inventory?.drawingFeatures?.accelerate8Gb && (
                 <div className="field-label">
                   {!fourStep
-                    ? <button type="button" className="btn btn-sm" onClick={onGoAssets}>检查四步 LoRA 是否已安装或重名</button>
+                    ? <button type="button" className="btn btn-sm" onClick={() => onGoAssets('moss-4step-lora')}>检查四步 LoRA 是否已安装或重名</button>
                     : manual.some(l => l.file !== fourStep)
                       ? <span>请先停用其他 LoRA，再选用四步搭配。</span>
                       : <button type="button" className="btn btn-sm" disabled={steps === 4 && cfg === 1 && manual.length === 1 && manual[0].strength === 1}
@@ -1921,12 +2007,12 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
 
           <div className="actions-bar">
             <button type="button" className="btn btn-primary" disabled={submitDisabled} onClick={() => handleSubmit(false)}>
-              {submitting ? '提交中…' : media ? '加入队列 · ' + media.title : chainRefine ? '生成并精修' : '加入单卡队列生成'}
+              {submitting ? '提交中…' : media ? '加入队列 · ' + media.title : chainRefine ? '生成并精修' : aiReview ? `生成 ${batchCount} 张并审图` : '加入单卡队列生成'}
             </button>
             <button type="button" className="btn" disabled={submitDisabled} onClick={() => handleSubmit(true)}>
               仅参数预检 (Dry-Run)
             </button>
-            {basicRecipe && !accelerate8Gb && <button type="button" className="btn" onClick={() => setShowBatch((v) => !v)}>
+            {basicRecipe && !accelerate8Gb && !aiReview && <button type="button" className="btn" onClick={() => setShowBatch((v) => !v)}>
               {showBatch ? '收起固定种子批测' : '固定种子对照批测'}
             </button>}
             {basicRecipe && <button type="button" className="btn" onClick={() => setShowRecipes((v) => !v)}>
@@ -1934,7 +2020,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
             </button>}
           </div>
 
-          {basicRecipe && !accelerate8Gb && showBatch && (
+          {basicRecipe && !accelerate8Gb && !aiReview && showBatch && (
             <div className="section-block" style={{ marginTop: 14, marginBottom: 0 }}>
               <div className="field-label">
                 <span>固定种子单变量对照批测（一次串行出多张对比）</span>
@@ -2025,6 +2111,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                         <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>
                           {r.engine.toUpperCase()} · {r.width}×{r.height} · {r.steps}步 · LoRA {r.loras.filter(l => l.enabled !== false).length}个
                           {r.accelerate8Gb === true && ' · 8 GB 加速'}
+                          {r.autoMemory === true && ' · 动态显存'}
                         </div>
                       </div>
                       <div style={{ display: 'flex', gap: 6 }}>

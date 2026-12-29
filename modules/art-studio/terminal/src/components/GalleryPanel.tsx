@@ -5,6 +5,7 @@ import { exportComparisonCollage } from '../utils/collage'
 import type { LightboxImage } from './ImageLightbox'
 import type { ChainedInput } from './StudioPanel'
 import { VideoCompare } from './VideoCompare'
+import { ReviewSummary } from './DrawingOptions'
 import { mediaTitle } from '../../../rules/media-modes'
 
 interface GalleryPanelProps {
@@ -1066,6 +1067,8 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                       )}
                     </div>
 
+                    {item.memoryDecision && <p className="card-sub">动态显存 · {item.memoryDecision.reason}</p>}
+                    {item.review && <ReviewSummary review={item.review} />}
                     {/* 更多操作下拉菜单 */}
                     {isMenuOpen && (
                       <div className="tile-popover" onClick={(e) => e.stopPropagation()}>

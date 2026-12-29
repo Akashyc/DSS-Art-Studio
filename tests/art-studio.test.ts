@@ -287,7 +287,7 @@ describe('图像视频任务恢复、复现与交付', () => {
     await import('../modules/art-studio/server/index.js')
     let response: StudioTask
     await route!({ method: 'GET', url: '/api/tasks/' + tasks[0].id } as http.IncomingMessage,
-      { writeHead() {}, end(body: string) { response = JSON.parse(body) } } as http.ServerResponse)
+      { writeHead() {}, end(body: string) { response = JSON.parse(body) } } as unknown as http.ServerResponse)
     assert.equal(response!.id, tasks[0].id)
     assert.throws(() => restored.retry(tasks[0].id), /只能重试/)
     assert.equal(engine.mock.callCount(), 32)
@@ -298,15 +298,15 @@ describe('图像视频任务恢复、复现与交付', () => {
   })
 
   it('精修失败后重启只重试 MOSS，同一任务重复点击不重复运行，原稿保留', async (t) => {
-    const draw = t.mock.method(krea2Adapter, 'run', async ({ outputDir, request }) => {
+    const draw = t.mock.method(krea2Adapter, 'run', async ({ outputDir, request }: EngineRunContext) => {
       const outputPath = path.join(outputDir, 'original.png')
       fs.writeFileSync(outputPath, 'original')
       return { outputPath, commandPreview: 'krea', mediaType: 'image', applied: { seed: request.seed, diffusionFile: 'krea' } }
     })
     let fail = true
-    const refine = t.mock.method(mossAdapter, 'run', async ({ outputDir, request }) => {
+    const refine = t.mock.method(mossAdapter, 'run', async ({ outputDir, request }: EngineRunContext) => {
       if (fail) throw new Error('模拟精修失败')
-      assert.equal(fs.readFileSync(request.canvasPath, 'utf8'), 'original')
+      assert.equal(fs.readFileSync(request.canvasPath!, 'utf8'), 'original')
       const outputPath = path.join(outputDir, 'refined.png')
       fs.writeFileSync(outputPath, 'refined')
       return { outputPath, commandPreview: 'moss', mediaType: 'image', applied: { seed: request.seed, diffusionFile: 'moss' } }
@@ -354,8 +354,8 @@ describe('图像视频任务恢复、复现与交付', () => {
     installKreaFixture()
     saveResidentSettings({ enabled: true, keepKrea2: true })
     t.mock.method(residentManager, 'ensureKrea2Server', async () => ({ baseUrl: 'http://mock.invalid', reused: true }))
-    const send = t.mock.method(globalThis, 'fetch', async (_url, body) => {
-      const { prompt, n } = JSON.parse(body.body)
+    const send = t.mock.method(globalThis, 'fetch', async (_url: unknown, body: RequestInit) => {
+      const { prompt, n } = JSON.parse(String(body.body))
       assert.match(prompt, /"seed":123/)
       assert.match(prompt, /"sample_params":\{"sample_steps":8,"guidance":\{"txt_cfg":1\}/)
       return Response.json({ data: Array.from({ length: n }, () => ({ b64_json: 'cG5n' })) })
@@ -515,13 +515,13 @@ describe('图像视频任务恢复、复现与交付', () => {
   })
 
   it('异常视频不入库，重启后只重试成片核验', async (t) => {
-    const render = t.mock.method(telaAdapter, 'run', async ({ outputDir }) => {
+    const render = t.mock.method(telaAdapter, 'run', async ({ outputDir }: EngineRunContext) => {
       const outputPath = path.join(outputDir, 'invalid.mp4')
       fs.writeFileSync(outputPath, 'invalid')
       return { outputPath, mediaType: 'video', commandPreview: 'test' }
     })
     const queue = new SingleGpuQueue(sample)
-    const failed = await finish(queue, queue.submit({ engine: 'tela', mode: 'tela-video', prompt: 'rose' }))
+    const failed = await finish(queue, queue.submit({ engine: 'tela', mode: 'tela-video', prompt: 'rose', loras: [] }))
     assert.equal(failed.status, 'failed')
     assert.equal(failed.step, 'verify')
     assert.equal(failed.version, undefined)

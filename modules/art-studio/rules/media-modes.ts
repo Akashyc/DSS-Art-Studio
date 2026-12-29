@@ -5,6 +5,21 @@ export const TASK_MODES = [
 ] as const
 export type TaskMode = typeof TASK_MODES[number]
 
+export const isReviewMode = (mode: string) =>
+  ['krea2-txt2img', 'krea2-ref', 'moss-txt2img', 'moss-ref-edit', 'tela-image'].includes(mode)
+
+export interface ArtworkReview {
+  model: string
+  defect?: string
+  score: number
+  reason: string
+  repair: string
+  selected: boolean
+  index: number
+  count: number
+  repairedFrom?: string
+}
+
 // Tela 0.5.26 的 H3 视频按 24 fps 输出，--frames 向上对齐到 17k + 5。
 export const h3FrameCount = (frames: number) => Math.ceil((frames - 5) / 17) * 17 + 5
 
@@ -119,6 +134,21 @@ export const KREA_TURBO = {
   diffusionFile: 'krea2_turbo_int8_convrot.safetensors',
   textEncoderFile: 'qwen3vl_4b_fp8_scaled.safetensors',
   vaeFile: 'wan_2.1_vae.safetensors'
+}
+export const KREA_NVFP4 = 'krea2_turbo_nvfp4.gguf'
+export const KREA_NVFP4_SOURCE = 'krea2_turbo_nvfp4.safetensors'
+export function nvfp4Issue(req: {mode: string; diffusionFile?: string; mmprojFile?: string; width?: number; height?: number;
+  textEncoderFile?: string; vaeFile?: string; loras?: readonly ReferenceLora[]; prompt: string }) {
+  const file = req.diffusionFile?.toLowerCase()
+  if (file === KREA_NVFP4_SOURCE) return '请在引擎与模型中完成 NVFP4 格式转换，不能直接使用原始 safetensors。'
+  if (file !== KREA_NVFP4) return ''
+  if (req.mode !== 'krea2-txt2img' || req.mmprojFile || req.loras?.length || /<lora:/i.test(req.prompt) ||
+      (req.textEncoderFile && req.textEncoderFile !== KREA_TURBO.textEncoderFile) ||
+      (req.vaeFile && req.vaeFile !== KREA_TURBO.vaeFile) ||
+      (req.width ?? 1024) * (req.height ?? 1024) > 1024 ** 2) {
+    return 'NVFP4 搭配使用 Krea2 文生图、FP8 编码器和 Wan 2.1 VAE，总像素不超过 1024 × 1024。参考图或附加 LoRA 请选 INT8。'
+  }
+  return ''
 }
 export const MOSS_SFT = {
   diffusionFile: 'moss_image_sft_int8_convrot.safetensors',

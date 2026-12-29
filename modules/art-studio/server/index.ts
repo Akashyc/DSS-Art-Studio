@@ -16,6 +16,8 @@ import {
   WEB_DIST_ROOT,
   type EngineId
 } from '../config.js'
+import { getCatalogEntry } from '../rules/catalog.js'
+import { installationFor, presetsForProfile } from '../rules/model-profiles.js'
 import { drawingFeatures, getFullAssetInventory } from '../execution/assets.js'
 import { getCivitaiAuthStatus, getVisionAuthStatus, refreshCivitaiApiKey, refreshVisionApiKey } from '../execution/credentials.js'
 import {
@@ -80,7 +82,7 @@ import {
   THUMBS_ROOT
 } from '../execution/versions.js'
 import {
-  HARDWARE_PROFILES,
+  HARDWARE_PROFILES, RAM_TIERS_GB, detectedRamGb,
   loadActiveHardwareProfile,
   saveActiveHardwareProfile,
   type HardwareProfileId
@@ -225,14 +227,17 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, await sampleSystemResources())
     }
     if (req.method === 'GET' && pathname === '/api/hardware') {
+      const active = loadActiveHardwareProfile()
+      const models = installationFor(presetsForProfile(active)).models
       return sendJson(res, 200, {
-        active: loadActiveHardwareProfile(),
-        profiles: HARDWARE_PROFILES
+        active, profiles: HARDWARE_PROFILES,
+        modelNames: models.map(id => getCatalogEntry(id)!.name),
+        ramTiers: RAM_TIERS_GB, detectedRamGb
       })
     }
     if (req.method === 'POST' && pathname === '/api/hardware') {
-      const body = await readJsonBody<{ profileId: HardwareProfileId }>(req)
-      const active = saveActiveHardwareProfile(body.profileId)
+      const body = await readJsonBody<{ profileId: HardwareProfileId; ramTierGb?: number | null }>(req)
+      const active = saveActiveHardwareProfile(body.profileId, body.ramTierGb === undefined ? loadActiveHardwareProfile().ramTierGb : body.ramTierGb)
       return sendJson(res, 200, { active })
     }
 

@@ -3,6 +3,7 @@ import { api } from '../api'
 import { mediaTitle } from '../../../rules/media-modes'
 import type { StudioTask } from '../types'
 import type { LightboxImage } from './ImageLightbox'
+import { ReviewSummary } from './DrawingOptions'
 
 interface TaskQueueSidebarProps {
   tasks: StudioTask[]
@@ -36,7 +37,7 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
       <div className="card-header">
         <div>
           <h3 className="card-title">单卡串行任务队列</h3>
-          <p className="card-sub">8 GB 显存一次运行一个任务，切换引擎前自动释放显存</p>
+          <p className="card-sub">一次运行一个任务，切换引擎前自动释放显存</p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <span className="badge badge-info">
@@ -88,7 +89,7 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
               t.status === 'completed'
                 ? '已完成'
                 : t.status === 'running'
-                  ? '生成中'
+                  ? t.step === 'review' ? '审图中' : '生成中'
                   : t.status === 'queued'
                     ? '排队中'
                     : t.status === 'cancelled'
@@ -139,7 +140,7 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
                           onToast(String(error))
                         }
                       }}>
-                        重试{{ generate: '生成', refine: '精修', verify: '核验', save: '入库' }[t.step]}
+                        重试{{ generate: '生成', refine: '精修', review: '审图', verify: '核验', save: '入库' }[t.step]}
                       </button>
                     )}
                     {(t.status === 'queued' || t.status === 'running') && (
@@ -161,6 +162,9 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
                   </div>
                 </div>
 
+                {t.memoryDecision && <p className="card-sub">
+                  动态显存 · {t.memoryDecision.effectiveVramGb} GB{t.memoryDecision.accelerate8Gb && ' 加速'} · {t.memoryDecision.reason}
+                </p>}
                 {(t.status === 'running' || t.status === 'queued') && (
                   <div>
                     <div className="task-progress-row">
@@ -208,25 +212,26 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
                         controls
                       />
                     )}
+                    {t.version.review && <ReviewSummary review={t.version.review} expanded />}
                     {t.extraVersions && t.extraVersions.length > 0 && (
                       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6, marginTop: 6 }}>
                         {t.extraVersions.map((ev, i) => (
-                          <img
-                            key={ev.id}
-                            loading="lazy"
-                            decoding="async"
-                            src={`/files/outputs/${ev.relativePath}`}
-                            alt={`连抽第 ${i + 2} 张`}
-                            style={{ width: '100%', aspectRatio: '3 / 4', objectFit: 'cover', borderRadius: 6, cursor: 'pointer', border: '1px solid var(--border)' }}
+                          <button type="button" className="candidate-thumb" key={ev.id} title={ev.review?.reason}
                             onClick={() =>
                               onPreviewImage({
                                 url: `/files/outputs/${ev.relativePath}`,
-                                title: `${ev.engine.toUpperCase()} · ${ev.id}（第 ${i + 2} 张）`,
+                                title: `${ev.engine.toUpperCase()} · ${ev.id}` + (ev.review ? '' : `（第 ${i + 2} 张）`),
                                 prompt: ev.prompt,
                                 downloadName: ev.filename
                               })
                             }
-                          />
+                          >
+                            <img loading="lazy" decoding="async" src={`/files/outputs/${ev.relativePath}`}
+                              alt={ev.review ? '放大查看' : `连抽第 ${i + 2} 张`} />
+                            {ev.review && <small className="card-sub">
+                              {ev.review.repairedFrom ? '修复版' : '原稿 ' + ev.review.index} · {ev.review.score} 分
+                            </small>}
+                          </button>
                         ))}
                       </div>
                     )}

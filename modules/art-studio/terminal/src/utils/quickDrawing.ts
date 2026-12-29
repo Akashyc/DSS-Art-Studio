@@ -6,7 +6,8 @@ const choices = ['krea2-turbo-fp8-8g', 'moss-sft-8g', 'krea2-turbo-fp8-local', '
 
 export function quickPreset(presets: PresetStatus[]): PresetStatus | undefined {
   let closest: PresetStatus | undefined
-  for (const id of choices) {
+  const ranked = presets.filter(p => p.quickRank !== undefined).sort((a, b) => a.quickRank! - b.quickRank!)
+  for (const id of ranked.length ? ranked.map(p => p.id) : choices) {
     const preset = presets.find(p => p.id === id)
     if (preset?.ready) return preset
     if (preset && (!closest || preset.missingAssetIds.length < closest.missingAssetIds.length)) closest = preset
@@ -19,8 +20,8 @@ export function quickDrawing(preset: PresetStatus, hardware: HardwareProfile, pr
   return {
     engine, mode: engine === 'tela' ? 'tela-image' : engine === 'moss' ? 'moss-txt2img' : 'krea2-txt2img',
     presetId: id, prompt: prompt.trim(), diffusionFile, textEncoderFile, vaeFile,
-    width: engine === 'tela' ? hardware.tela.defaultImageWidth : 1024,
-    height: engine === 'tela' ? hardware.tela.defaultImageHeight : 1024,
+    width: engine === 'tela' ? hardware.tela.defaultImageWidth : hardware[engine].defaultWidth,
+    height: engine === 'tela' ? hardware.tela.defaultImageHeight : hardware[engine].defaultHeight,
     steps: defaultSteps, cfg: defaultCfg, loras: defaultLoras ?? [], batchCount: 1
   } satisfies GenerationRequest
 }

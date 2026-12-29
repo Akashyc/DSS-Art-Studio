@@ -7,7 +7,7 @@ import { SERVER_HOST, SERVER_PORT } from '../config.js'
 import type { getFullAssetInventory } from '../execution/assets.js'
 import type { StudioTask } from '../execution/queue.js'
 import { artworkReferences } from '../execution/versions.js'
-import { REF_ROLES, TASK_MODES } from '../rules/media-modes.js'
+import { kreaIdentityEdit, REF_ROLES, TASK_MODES } from '../rules/media-modes.js'
 import { DRAWING_GUIDE, importReferences, planDrawing } from './drawing.js'
 
 const BASE_URL = process.env.DSS_ART_STUDIO_URL || `http://${SERVER_HOST}:${SERVER_PORT}`
@@ -172,13 +172,17 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
         ]))
       ]))
     }
-    return { guide: DRAWING_GUIDE, assets, hardware: hw, resources: res }
+    return { guide: DRAWING_GUIDE, drawingFeatures: inventory.drawingFeatures, assets, hardware: hw, resources: res }
   }
   if (name === 'art_generate') {
     const fields = TOOLS.find((tool) => tool.name === name)!.inputSchema.properties
     const unknown = Object.keys(args).filter((key) => !Object.hasOwn(fields, key))
     if (unknown.length) throw new Error('工坊无法使用这些参数：' + unknown.join('、') + '。参考图请用 refPaths 和 refRoles，LoRA 请用 loras。')
     const plan = planDrawing(args)
+    if (kreaIdentityEdit(plan)) {
+      const health = await callStudio('/api/health') as { drawingFeatures?: { kreaIdentity?: boolean } }
+      if (!health.drawingFeatures?.kreaIdentity) throw new Error('当前服务尚未加载 Krea2 身份编辑，请重启工坊服务。')
+    }
     const request = await importReferences(plan, BASE_URL)
     const task = await callStudio('/api/tasks', 'POST', request) as StudioTask
     return taskReport(task)

@@ -162,6 +162,7 @@ export interface ProxySettings {
 }
 
 export interface AssetInventoryResponse {
+  drawingFeatures?: { kreaIdentity?: boolean }
   catalog: AssetStatus[]
   presets: PresetStatus[]
   localModels: Record<EngineId, EngineLocalModels>

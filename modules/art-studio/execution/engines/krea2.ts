@@ -4,6 +4,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { ENGINE_DIRS, MODEL_DIRS, PROJECT_ROOT } from '../../config.js'
 import { ANIME_6B, CONTROL_LORAS } from '../../rules/catalog.js'
+import { kreaIdentityEdit } from '../../rules/media-modes.js'
 import { assertDataFile, assertEngineBinary, assertModelFile, findEngineBinary } from '../../rules/validator.js'
 import { inspectCatalogFile } from '../assets.js'
 import { loadResidentSettings, residentManager } from '../resident.js'
@@ -121,34 +122,49 @@ export const krea2Adapter: EngineAdapter = {
     const loras = request.loras || []
     const applied = { diffusionFile, textEncoderFile, vaeFile, mmprojFile: request.mmprojFile || (resolvedMmprojPath ? path.basename(resolvedMmprojPath) : undefined),
       width, height, steps, cfg, seed, loras }
-    if (request.controlType) {
-      const first = CONTROL_LORAS[request.controlType]
-      await mediaWeights('guide-' + request.controlType)
+    const identity = kreaIdentityEdit(request)
+    if (request.controlType || identity) {
       const paths = loras.map((l) => assertModelFile('krea2', 'loras', l.file))
       const references = request.refPaths!.map((p) => assertDataFile(p, '参考图片'))
-      const guide = await processMedia(ctx)
-      if (!request.dryRun) references[0] = guide.outputPath
       const guideSteps = Math.floor(steps * 0.7)
+      let prompt = request.prompt.trim()
+      let models: string[] | undefined
+      if (request.controlType) {
+        const first = CONTROL_LORAS[request.controlType]
+        await mediaWeights('guide-' + request.controlType)
+        const guide = await processMedia(ctx)
+        models = guide.models
+        if (!request.dryRun) references[0] = guide.outputPath
+        const hint = request.controlType === 'pose' ? 'Follow the pose in Picture 1 closely. '
+          : request.controlType === 'depth' ? 'Follow the depth map in Picture 1. ' : ''
+        if (!/picture\s*1/i.test(prompt)) prompt = hint + prompt
+        onLog(`[Krea2] 前 ${guideSteps} 步使用 ${first.file}，后 ${steps - guideSteps} 步独立收尾。`)
+      } else {
+        // SD.cpp 的身份模板要求场景在前、角色在后，保留作品记录中的上传顺序。
+        if (request.refRoles![0] === '角色') references.reverse()
+        prompt = (references.length === 2 ? '<image:scene>' : '') + '<image:subject>' + prompt
+        onLog('[Krea2] 身份编辑 · ' + (references.length === 2 ? '场景和角色分别编码' : '单张角色参考'))
+      }
       const settings = {
         model_path: diffusionPath, text_path: llmPath, vae_path: vaePath, vision_path: resolvedMmprojPath || '',
-        references, loras: paths, strengths: '[' + loras.map((l) => l.strength.toFixed(6)).join(',') + ']', has_styles: loras.length > 1,
-        target: outputFile, width, height, seed, steps, guide_steps: guideSteps, scale: cfg.toFixed(6), plain: cfg === 1
+        references, loras: paths, strengths: '[' + loras.map((l) => l.strength.toFixed(6)).join(',') + ']',
+        target: outputFile, width, height, seed, steps, scale: cfg.toFixed(6), plain: cfg === 1,
+        ...(!identity && { has_styles: loras.length > 1, guide_steps: guideSteps })
       }
-      const args = ['-M', 'dgl', '--script', path.join(PROJECT_ROOT, 'scripts/media-tools/krea-control.dgl')]
+      const script = identity ? 'krea-identity.dgl' : 'krea-control.dgl'
+      const args = ['-M', 'dgl', '--script', path.join(PROJECT_ROOT, 'scripts/media-tools', script)]
       for (const [key, value] of Object.entries(settings)) {
         args.push('--dgl-arg', key + '=' + (Array.isArray(value) ? JSON.stringify(value) : String(value)))
       }
       // DGL treats an unescaped leading @ as a file input.
-      const hint = request.controlType === 'pose' ? 'Follow the pose in Picture 1 closely. '
-        : request.controlType === 'depth' ? 'Follow the depth map in Picture 1. ' : ''
-      const prompt = /picture\s*1/i.test(request.prompt) ? request.prompt.trim() : hint + request.prompt.trim()
       args.push('--dgl-input', 'prompt=' + prompt.replace(/^@/, '@@'),
         '--dgl-input', 'negative=' + (request.negativePrompt || '').trim().replace(/^@/, '@@'))
+      if (identity) args.push('--mmap')
+      if (identity && profile.krea2.vaeTiling) args.push('--vae-tiling')
       if (profile.krea2.clipOnCpu) args.push('--backend', 'te=cpu')
       if (profile.krea2.offloadToCpu) args.push('--offload-to-cpu')
       if (request.dryRun) await execFileAsync(exe, [...args, '--check'], { signal, windowsHide: true })
-      onLog(`[Krea2] 前 ${guideSteps} 步使用 ${first.file}，后 ${steps - guideSteps} 步独立收尾。`)
-      return { ...await runSdCli(ctx, exe, args, outputFile), applied, models: guide.models }
+      return { ...await runSdCli(ctx, exe, args, outputFile), applied, models }
     }
     let promptText = request.prompt.trim()
     if (loras.length > 0) {

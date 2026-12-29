@@ -5,7 +5,7 @@ import path from 'node:path'
 import { DATA_ROOT, DERIVED_ROOT, type EngineId } from '../config.js'
 import { getHardwareProfile, loadActiveHardwareProfile } from '../rules/hardware.js'
 import { assertInsideRoot, renderPrompt, validateGenerationRequest, type GenerationRequest } from '../rules/validator.js'
-import { isMediaTool } from '../rules/media-modes.js'
+import { isMediaTool, kreaIdentityEdit } from '../rules/media-modes.js'
 import { krea2Adapter } from './engines/krea2.js'
 import { checkVideo, mediaSource } from './engines/media.js'
 import { mossAdapter } from './engines/moss.js'
@@ -285,7 +285,8 @@ export class SingleGpuQueue extends EventEmitter {
     const seeded = !isMediaTool(request.mode) || request.mode === 'tela-seedvr2'
     request = { ...request, seed: seeded ? (request.seed && request.seed > 0 ? request.seed : crypto.randomInt(1, 2147483640)) : undefined }
     const batchCount = single ? 1 : Math.max(1, Math.min(8, Math.round(request.batchCount || 1)))
-    const canMultiEnqueue = batchCount > 1 && (request.engine !== 'krea2' || Boolean(request.controlType)) && !request.dryRun
+    const canMultiEnqueue = batchCount > 1 && !request.dryRun &&
+      (request.engine !== 'krea2' || Boolean(request.controlType) || kreaIdentityEdit(request))
 
     if (canMultiEnqueue) {
       const baseSeed = request.seed!

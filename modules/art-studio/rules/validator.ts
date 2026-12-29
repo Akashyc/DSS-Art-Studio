@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DATA_ROOT, ENGINE_DIRS, MODEL_DIRS, RUNTIME_ROOT, type EngineId } from '../config.js'
 import type { HardwareProfile } from './hardware.js'
-import { CONTROL_LABELS, REF_ROLES, controlConflict, h3FrameCount, isMediaTool, type ReferenceRole, TASK_MODES, type TaskMode, type ControlType } from './media-modes.js'
+import { CONTROL_LABELS, REF_ROLES, controlConflict, h3FrameCount, isMediaTool, kreaIdentityEdit, referenceNumbers, type ReferenceRole, TASK_MODES, type TaskMode, type ControlType } from './media-modes.js'
 
 export class ValidationError extends Error {
   constructor(message: string) {
@@ -148,6 +148,7 @@ export interface GenerationRequest {
 
 // 版本保留可编辑的原提示，执行时才组合用途和当前选区，避免复用时反复追加。
 export function renderPrompt(req: GenerationRequest): string {
+  if (kreaIdentityEdit(req)) return req.prompt.trim()
   const local = req.maskRegions?.find((r) => r.maskPath === req.maskPath)?.prompt
   const roles = req.refRoles?.flatMap((role, i) => {
     if (role === '通用' || (!i && req.controlType)) return []
@@ -182,6 +183,17 @@ export function validateGenerationRequest(req: GenerationRequest, profile: Hardw
   }
   if (refs.some((p) => !/\.(png|jpe?g|webp|bmp)$/i.test(p))) throw new ValidationError('参考图须提供 PNG、JPEG、WebP 或 BMP 文件。')
   if (req.mode === 'krea2-ref' && !refs.length) throw new ValidationError('Krea2 参考模式缺少参考图，请补充 refPaths。')
+  if (kreaIdentityEdit(req)) {
+    if (/<image\s*:/i.test([req.prompt, req.negativePrompt].join('\n'))) {
+      throw new ValidationError('请在参考图中指定场景与角色，身份编辑会自动填写图像标记。')
+    }
+    if (refs.length === 2 && !path.relative(refs[0], refs[1])) throw new ValidationError('原图与人设图不能使用同一文件。')
+    const numbers = typeof req.prompt === 'string' ? referenceNumbers(req.prompt) : []
+    if (numbers.some(n => n > refs.length)) throw new ValidationError('提示词中的图号超过了实际上传的参考图数量。')
+    if (refs.length === 2 && req.refRoles![0] === '角色' && numbers.length) {
+      throw new ValidationError('提示词包含图号，请把原图放第一位、人设图放第二位，并核对图号。')
+    }
+  }
   if (req.canvasPath && !['moss-inpaint', 'moss-img2img', 'krea2-control'].includes(req.mode)) {
     throw new ValidationError('此模式不会读取底图。多图复刻请将原图与人设图一起放入 refPaths，并逐张标明用途。')
   }

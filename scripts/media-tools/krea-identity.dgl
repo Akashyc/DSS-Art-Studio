@@ -1,0 +1,68 @@
+# Krea2 Identity Edit uses the optional scene first and the subject last.
+var {
+    model_path = ""
+    vae_path = ""
+    text_path = ""
+    vision_path = ""
+    references = [""]
+    loras = [""]
+    strengths = [1.0]
+    target = ""
+    seed = 42
+    width = 1024
+    height = 1024
+    steps = 8
+    plain = true
+    scale = 1.0
+}
+
+fn read_image(path) {
+    return image::to_f32(image::load(path), channels = 3)
+}
+
+fn extent(value) {
+    return -math::min(-1, -math::round(value))
+}
+
+# The vision encoder sees the entire image. Only the VAE needs the target aspect ratio.
+fn vision(input) {
+    dims = tensor::shape(input)
+    longest = -math::min(-dims[0], -dims[1])
+    ratio = math::min(768, longest) / longest
+    size = [extent(dims[0] * ratio), extent(dims[1] * ratio)]
+    return tensor::interpolate(input, size = size, mode = "bilinear", antialias = true)
+}
+
+fn encode_crop(input, size, vae, rng) {
+    dims = tensor::shape(input)
+    w = math::min(dims[0], extent(dims[1] * size[0] / size[1]))
+    h = math::min(dims[1], extent(dims[0] * size[1] / size[0]))
+    origin = [math::floor((dims[0] - w) / 2), math::floor((dims[1] - h) / 2)]
+    region = tensor::crop(input, axes = [0, 1], start = origin, size = [w, h])
+    resized = tensor::interpolate(region, size = size, mode = "bicubic", antialias = true)
+    latent = vae_encode(vae, tensor::clamp(resized, 0.0, 1.0), rng = rng)
+    return vae_to_dit_latents(vae, latent)
+}
+
+fn main(prompt, negative) {
+    base = load_dit(model_path, family = "krea2", params_backend = "cpu")
+    model = apply_loras(base, load_loras(loras), weights = strengths)
+    enc = load_text_encoder(text_path, family = "krea2", params_backend = "cpu", vision_path = vision_path)
+    vae = load_vae(vae_path, family = "krea2", params_backend = "cpu")
+    images = map(references, process = read_image)
+    guides = map(images, process = encode_crop, size = [width, height], vae = vae, rng = make_rng("cuda", seed = seed))
+    views = map(images, process = vision)
+    cond = encode_prompt(enc, prompt, width = width, height = height,
+                         image_bindings = {scene = views[0], subject = views[-1]})
+    drawing = predictor(model, cond, ref_latents = guides, ref_index_mode = "increase", force_ref_timestep_zero = false)
+    paint = if plain { drawing } else {
+        neg = encode_prompt(enc, negative, width = width, height = height)
+        cfg(drawing, predictor(model, neg, ref_latents = guides, ref_index_mode = "increase", force_ref_timestep_zero = false), scale = scale)
+    }
+    canvas = tensor::zeros(latent_shape(vae, width = width, height = height))
+    schedule = make_sigmas(paint, latent = canvas, steps = steps, scheduler = "simple")
+    rng = make_rng("cuda", seed = seed)
+    noise = add_noise(paint, canvas, tensor::randn_like(canvas, rng = rng), sigma = schedule[0])
+    result = sample(noise, schedule, predict = paint, method = "euler", rng = rng)
+    return image::save(target, vae_decode(vae, dit_to_vae_latents(vae, result)))
+}

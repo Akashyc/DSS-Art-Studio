@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { RUNTIME_ROOT } from '../config.js'
 import { CONTROL_LORAS } from '../rules/catalog.js'
-import { isMossEditLora, MOSS_EDIT_LORA, mossEditFile, mossPortraitPair, withMossEdit } from '../rules/media-modes.js'
+import { isMossEditLora, kreaReferencePlan, MOSS_EDIT_LORA, mossEditFile, mossPortraitPair, withMossEdit } from '../rules/media-modes.js'
 import { assertDataFile, assertInsideRoot, assertModelFile, findEngineBinary, ValidationError, type GenerationRequest } from '../rules/validator.js'
 import { scanLocalModels } from './assets.js'
 
@@ -17,11 +17,15 @@ export function resolveLoras(request: GenerationRequest): GenerationRequest {
     }
     loras = withMossEdit(loras, file)
   }
-  if (request.mode === 'krea2-ref' && request.controlType) {
-    const { file, strength } = CONTROL_LORAS[request.controlType]
-    const selected = loras.find((l) => l.file === file)
-    if (selected && selected.strength <= 0) throw new ValidationError('控制图所需的 LoRA 强度须大于 0：' + file)
-    loras = [selected ?? { file, strength }, ...loras.filter((l) => l.file !== file)]
+  if (request.mode === 'krea2-ref') {
+    const plan = kreaReferencePlan(request, scanLocalModels('krea2').loras)
+    if (plan.error) throw new ValidationError(plan.error)
+    loras = plan.loras
+    if (request.controlType) {
+      const { file, strength } = CONTROL_LORAS[request.controlType]
+      const selected = loras.find((l) => l.file === file)
+      loras = [selected ?? { file, strength }, ...loras.filter((l) => l.file !== file)]
+    }
   }
   const seen = new Set<string>()
   for (const { file } of loras) {

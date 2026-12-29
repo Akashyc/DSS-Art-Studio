@@ -1,6 +1,8 @@
 import path from 'node:path'
 import { ENGINE_DIRS, MODEL_DIRS, type EngineId } from '../config.js'
-import { CONTROL_LABELS, MOSS_EDIT_LORA, type ControlType } from './media-modes.js'
+import { CONTROL_LABELS, KREA_CONTROL_FILES, KREA_IDENTITY, KREA_STYLE, MOSS_EDIT_LORA, type ControlType } from './media-modes.js'
+
+export { KREA_IDENTITY, KREA_STYLE }
 
 export type AssetKind = 'engine' | 'diffusion' | 'text_encoder' | 'vae' | 'lora' | 'mmproj' | 'config' | 'upscaler' | 'processor'
 
@@ -77,16 +79,14 @@ function mediaFile(id: string, repo: string, file: string, root: string, expecte
 }
 
 const controlDir = krea2ModelDir('controlnet_aux')
-export const KREA_IDENTITY = 'krea2_identity_edit_v2_r64.safetensors'
-export const KREA_STYLE = 'krea2_style_reference.safetensors'
 export const CONTROL_LORAS = {
-  lineart: { file: 'krea2_lineart_edit_v1.safetensors', strength: 0.85, repo: 'Cierpliwy/krea2_lineart_edit',
+  lineart: { file: KREA_CONTROL_FILES.lineart, strength: 0.85, repo: 'Cierpliwy/krea2_lineart_edit',
     size: 457111984, sha256: 'ee6b97415bfcfe84eb3d622b0f1f904f700d655ed2b6403ca09f2d1e2d3f4abd' },
-  coarse: { file: 'krea2_lineart_coarse_edit_v1.safetensors', strength: 0.6, repo: 'Cierpliwy/krea2_lineart_edit',
+  coarse: { file: KREA_CONTROL_FILES.coarse, strength: 0.6, repo: 'Cierpliwy/krea2_lineart_edit',
     size: 457111992, sha256: 'e3f1f33e559bf9ae6c4c737ffa98c23a7035c0da55063120f6e52237f2d94303' },
-  pose: { file: 'krea2_turbo_openpose_controlnet.safetensors', strength: 0.6, repo: 'thedeoxen/Krea-2-pose-controlnet',
+  pose: { file: KREA_CONTROL_FILES.pose, strength: 0.6, repo: 'thedeoxen/Krea-2-pose-controlnet',
     size: 228587504, sha256: '0ddc3aafce4abdf7af3309b2f00c1bacdf15df1f2b4fb7adc9ff71795da90ecf' },
-  depth: { file: 'krea2_unidepth_depth_exp_v1.safetensors', strength: 0.8, repo: 'cicalooo/krea2_unidepth_depth',
+  depth: { file: KREA_CONTROL_FILES.depth, strength: 0.8, repo: 'cicalooo/krea2_unidepth_depth',
     size: 914160256, sha256: '7417770ae0f398a6771485b500ccad2d394340624f113cce56c7f4aa5a095948' }
 }
 
@@ -876,12 +876,12 @@ export const FRIENDLY_LORA_META: Record<string, FriendlyModelMeta> = {
     category: '微调',
     description: '调节皮肤/画面光泽与湿润感（建议 -1.0 ~ 1.0）。'
   },
-  'krea2_lineart_edit_v1.safetensors': {
+  [KREA_CONTROL_FILES.lineart]: {
     displayName: '[控制] 精细线稿重绘控制',
     category: '控制',
     description: '按精细线稿约束构图进行上色或重绘（需配合参考图使用）。'
   },
-  'krea2_lineart_coarse_edit_v1.safetensors': {
+  [KREA_CONTROL_FILES.coarse]: {
     displayName: '[控制] 粗线稿构图控制',
     category: '控制',
     description: '按粗略草图/线稿引导大形构图，保留更高自由度。'
@@ -891,7 +891,7 @@ export const FRIENDLY_LORA_META: Record<string, FriendlyModelMeta> = {
     category: '控制',
     description: '需要扩展输入投影的专用节点，工坊 sd.cpp 无法直接加载。'
   },
-  'krea2_unidepth_depth_exp_v1.safetensors': {
+  [KREA_CONTROL_FILES.depth]: {
     displayName: '[控制] UniDepth 深度参考 · 试用',
     category: '控制',
     description: '用于 Krea2 深度参考。原模型面向 Raw，Turbo 的构图跟随程度受画幅、提示词影响。'
@@ -901,7 +901,7 @@ export const FRIENDLY_LORA_META: Record<string, FriendlyModelMeta> = {
     category: '控制',
     description: '按文字描述生成骨架图。已有骨架图时请选 OpenPose 人物姿势控制。'
   },
-  'krea2_turbo_openpose_controlnet.safetensors': {
+  [KREA_CONTROL_FILES.pose]: {
     displayName: '[控制] OpenPose 人物姿势控制',
     category: '控制',
     description: '按 OpenPose 姿态图引导人物站姿与手势。'

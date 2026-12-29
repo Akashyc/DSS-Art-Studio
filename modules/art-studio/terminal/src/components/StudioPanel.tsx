@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
-import { CONTROL_LABELS, REF_ROLES, type ReferenceRole, MEDIA_TOOLS, controlConflict, h3FrameCount, isMediaTool, isMossEditLora, mossEditFile, mossPortraitPair, withMossEdit, type ControlType } from '../../../rules/media-modes'
+import { CONTROL_LABELS, REF_ROLES, type ReferenceRole, MEDIA_TOOLS, kreaIdentityEdit, kreaReferencePlan, h3FrameCount, isMediaTool, isMossEditLora, mossEditFile, mossPortraitPair, withMossEdit, type ControlType } from '../../../rules/media-modes'
 import type {
   ArtworkVersion,
   AssetInventoryResponse,
@@ -118,7 +118,9 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   const [refining, setRefining] = useState(false)
   const [localRefine, setLocalRefine] = useState(false)
   const chainRefine = engine === 'krea2' && !media && refining
-  const controlChoice = mode === 'krea2-control' ? control : mode === 'krea2-ref' ? autoControl : ''
+  const [refInputs, setRefInputs] = useState<Array<{ path: string; url: string; role?: ReferenceRole; pin?: number | null }>>([])
+  const refControl = autoControl || (refInputs[0]?.role === '姿势' ? 'pose' : '')
+  const controlChoice = mode === 'krea2-control' ? control : mode === 'krea2-ref' ? refControl : ''
   const extractor = controlChoice ? 'control-' + (controlChoice === 'coarse' ? 'lineart' : controlChoice) : media?.asset
   const assetId = mode === 'krea2-ref' && controlChoice && inventory?.catalog.some((c) => c.entry.id === extractor && c.installed)
     ? 'guide-' + controlChoice : extractor
@@ -185,7 +187,6 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   const editRevision = useRef(0)
   useEffect(() => { editRevision.current++ }, [mode, replayVersion, chainedInput])
   const originalPicker = useRef<HTMLInputElement>(null)
-  const [refInputs, setRefInputs] = useState<Array<{ path: string; url: string; role?: ReferenceRole; pin?: number | null }>>([])
   const updateRef = (index: number, patch: Partial<typeof refInputs[number]>) =>
     setRefInputs((prev) => prev.map((item, i) => i === index ? { ...item, ...patch } : item))
   const [uploadingRefs, setUploadingRefs] = useState(false)
@@ -266,9 +267,16 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     : selectableLoras.length < (localModels?.loras.length || 0)
       ? 'MOSS 编辑适配器重名或文件为空。请在「引擎与模型 → MOSS」核对官方版本并重新扫描。'
       : '缺少编辑适配器，请在「引擎与模型 → MOSS」安装 MOSS-Image 编辑适配器 LoRA。'
-  const conflict = mode === 'krea2-ref' && controlConflict(autoControl, refInputs[0]?.role)
+  const manual = loras.filter(l => l.file && l.enabled !== false).map(({ file, strength }) => ({ file, strength }))
+  const reference = { mode, refPaths, refRoles, controlType: controlChoice || undefined }
+  const identity = kreaIdentityEdit(reference)
+  const kreaPlan = mode === 'krea2-ref' && refPaths.length
+    ? kreaReferencePlan({ ...reference, loras: manual }, selectableLoras) : undefined
+  const enabledLoras = kreaPlan?.loras ?? manual
+  const autoLora = kreaPlan?.auto
+  const conflict = kreaPlan?.error || (identity && !inventory?.drawingFeatures?.kreaIdentity
+    ? '当前服务尚未加载 Krea2 身份编辑，请重启工坊服务并刷新页面。' : '')
   const submitDisabled = submitting || uploadingOriginal || uploadingRefs || maskBlocked || editBlocked || !!conflict
-  const enabledLoras = loras.filter((l) => l.file && l.enabled !== false).map(({ file, strength }) => ({ file, strength }))
 
   // Sync defaults when user manually switches engine
   useEffect(() => {
@@ -1259,8 +1267,11 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
             <div className="field">
               <div className="field-label">{media ? '控制图类型' : '首张参考图预处理'}</div>
               <div className="seg-control studio-mode-tabs">
-                {!media && <button type="button" className={'seg-btn' + (!autoControl ? ' active' : '')}
-                  onClick={() => setAutoControl('')}>使用原图</button>}
+                {!media && <button type="button" className={'seg-btn' + (!refControl ? ' active' : '')}
+                  onClick={() => {
+                    setAutoControl('')
+                    if (refInputs[0]?.role === '姿势') updateRef(0, { role: '通用' })
+                  }}>使用原图</button>}
                 {(Object.keys(CONTROL_LABELS) as ControlType[]).map((key) => (
                   <button key={key} type="button" className={'seg-btn' + (controlChoice === key ? ' active' : '')}
                     aria-pressed={controlChoice === key} onClick={() => media ? setControl(key) : setAutoControl(key)}>
@@ -1268,9 +1279,9 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   </button>
                 ))}
               </div>
-              {autoControl && !media && <p className="card-sub">自动提取{CONTROL_LABELS[autoControl]}。先引导构图，再去掉控制条件收尾。第二张图作为额外参考。</p>}
-              {autoControl === 'pose' && !media && <p className="card-sub">控姿试用。请在提示词中写清人物相对位置和动作，检查手脚是否串色。</p>}
-              {autoControl === 'depth' && !media && <p className="card-sub">深度参考试用。UniDepth 引导空间布局，构图可能有偏移。</p>}
+              {refControl && !media && <p className="card-sub">自动提取{CONTROL_LABELS[refControl]}。先引导构图，再去掉控制条件收尾。第二张图作为额外参考。</p>}
+              {refControl === 'pose' && !media && <p className="card-sub">控姿试用。请在提示词中写清人物相对位置和动作，检查手脚是否串色。</p>}
+              {refControl === 'depth' && !media && <p className="card-sub">深度参考试用。UniDepth 引导空间布局，构图可能有偏移。</p>}
               {controlChoice === 'depth' && <p className="card-sub">Depth Anything V2 Large · 仅限非商业用途</p>}
             </div>
           )}
@@ -1461,6 +1472,9 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   />
                 </label>
               </div>
+              {mode === 'krea2-ref' && !controlChoice && (
+                <p className="card-sub">换场景给人设图选「角色」。换人再加一张「通用」场景图。只借画风选「画风」。</p>
+              )}
               {conflict && <p className="card-sub" role="alert">{conflict}</p>}
               {refInputs.length > 0 && (
                 <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: mode === 'moss-ref-edit' ? 10 : 0 }}>
@@ -1489,7 +1503,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                         ×
                       </button>
                       <select className="select" aria-label={'参考图 ' + (i + 1) + ' 用途'} value={r.role || '通用'}
-                        disabled={i === 0 && !!controlChoice && !conflict}
+                        disabled={i === 0 && mode === 'krea2-ref' && !!autoControl && !conflict}
                         onChange={(e) => updateRef(i, { role: e.target.value as ReferenceRole })}>
                         {REF_ROLES.map((role) => <option key={role}>{role}</option>)}
                       </select>
@@ -1533,8 +1547,6 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
           {!media && (() => {
             const isControlLora = (file: string, cat?: string) =>
               cat === '控制' || /dwpose|openpose|depth|canny|controlnet|control_lora/i.test(file)
-            const isKreaRefLora = (file: string, cat?: string) =>
-              cat === '参考' || /style_reference|identity_edit|general_edit/i.test(file)
             const activeControlLoras =
               engine === 'krea2'
                 ? enabledLoras.filter((l) => {
@@ -1542,15 +1554,6 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                     return isControlLora(l.file, m?.category)
                   })
                 : []
-            const hasKreaRefLora =
-              engine === 'krea2' &&
-              enabledLoras.some((l) => {
-                const m = (localModels?.loras || []).find((f) => f.filename === l.file)
-                return isKreaRefLora(l.file, m?.category)
-              })
-            const preferredKreaRefFile =
-              (localModels?.loras || []).find((f) => /identity_edit/i.test(f.filename))?.filename ||
-              (localModels?.loras || []).find((f) => /style_reference/i.test(f.filename))?.filename
             const isKreaTurboHighSteps =
               engine === 'krea2' &&
               steps > 12 &&
@@ -1570,50 +1573,16 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                 </button>
               </div>
 
-              {engine === 'krea2' && mode === 'krea2-ref' && refInputs.length > 0 && !autoControl && !hasKreaRefLora && (
-                <div
-                  style={{
-                    marginBottom: 10,
-                    padding: '9px 12px',
-                    borderRadius: 10,
-                    background: 'var(--warn-bg)',
-                    border: '1px solid rgba(251, 191, 36, 0.42)',
-                    fontSize: 12,
-                    color: 'var(--text)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                    flexWrap: 'wrap'
-                  }}
-                >
-                  <span>
-                    ⚠ Krea2 Turbo 参考图模式必须挂载 <strong>参考适配器（Identity Edit 或 Style Reference）</strong>，否则易出现 16×16 黑块；双人换装建议改用 MOSS 多图参考编辑。
-                  </span>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    {preferredKreaRefFile && (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-primary"
-                        onClick={() => {
-                          setLoras((prev) => {
-                            const idx = prev.findIndex((x) => x.file === preferredKreaRefFile)
-                            if (idx >= 0) {
-                              return prev.map((x, i) => (i === idx ? { ...x, enabled: true, strength: 0.9 } : x))
-                            }
-                            return [{ file: preferredKreaRefFile, strength: 0.9, enabled: true }, ...prev]
-                          })
-                          onToast(`已启用参考适配器：${preferredKreaRefFile}`)
-                        }}
-                      >
-                        一键启用参考适配器
-                      </button>
-                    )}
-                    <button type="button" className="btn btn-sm" onClick={onGoAssets}>
-                      去下载 Identity Edit
-                    </button>
-                  </div>
+              {autoLora && (
+                <div className="field-label" role="status">
+                  <span title={autoLora.file}>Krea2 {refRoles?.includes('角色') ? '身份编辑' : '画风参考'} · 强度 {autoLora.strength} <span className="badge badge-ok">已自动启用</span></span>
+                  <button type="button" className="btn btn-sm" onClick={() => setLoras(prev => [
+                    { ...autoLora, enabled: true }, ...prev.filter(l => l.file !== autoLora.file)
+                  ])}>调整强度</button>
                 </div>
+              )}
+              {kreaPlan?.error && (
+                <button type="button" className="btn btn-sm" onClick={onGoAssets}>前往引擎与模型</button>
               )}
 
               {isKreaTurboHighSteps && (

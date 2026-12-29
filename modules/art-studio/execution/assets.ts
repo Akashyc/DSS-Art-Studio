@@ -351,6 +351,8 @@ export function scanLocalModels(engine: EngineId): EngineLocalModels {
   }
 }
 
+export const drawingFeatures = { kreaIdentity: true }
+
 export async function getFullAssetInventory() {
   const catalog = await scanCatalog()
   const installedIds = new Set(catalog.filter((c) => c.installed).map((c) => c.entry.id))
@@ -360,6 +362,7 @@ export async function getFullAssetInventory() {
     missingAssetIds: preset.requiredAssetIds.filter((id) => !installedIds.has(id))
   }))
   return {
+    drawingFeatures,
     catalog,
     presets,
     localModels: {

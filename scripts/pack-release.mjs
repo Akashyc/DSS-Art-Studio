@@ -26,7 +26,7 @@ await buildStudio(path.join(STAGE_DIR, 'dist'))
 
 console.log(`[pack] 2/4 组装纯净绿色目录: ${STAGE_DIR}`)
 fs.mkdirSync(path.join(STAGE_DIR, 'scripts/media-tools'), { recursive: true })
-for (const file of ['install-media-tools.ps1', 'media-tools/run.py', 'media-tools/controls.py', 'media-tools/rife.py', 'media-tools/krea-control.dgl']) {
+for (const file of ['install-media-tools.ps1', 'media-tools/run.py', 'media-tools/controls.py', 'media-tools/rife.py', 'media-tools/krea-control.dgl', 'media-tools/krea-identity.dgl']) {
   fs.copyFileSync(path.join(ROOT, 'scripts', file), path.join(STAGE_DIR, 'scripts', file))
 }
 

@@ -16,7 +16,7 @@ import {
   WEB_DIST_ROOT,
   type EngineId
 } from '../config.js'
-import { getFullAssetInventory } from '../execution/assets.js'
+import { drawingFeatures, getFullAssetInventory } from '../execution/assets.js'
 import { getCivitaiAuthStatus, getVisionAuthStatus, refreshCivitaiApiKey, refreshVisionApiKey } from '../execution/credentials.js'
 import {
   downloadManager,
@@ -219,7 +219,7 @@ const server = http.createServer(async (req, res) => {
 
     // State & Resources
     if (req.method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, service: 'dss-art-studio-demo', version: '0.1.0-demo' })
+      return sendJson(res, 200, { ok: true, service: 'dss-art-studio-demo', version: '0.1.0-demo', drawingFeatures })
     }
     if (req.method === 'GET' && pathname === '/api/resources') {
       return sendJson(res, 200, await sampleSystemResources())

@@ -6,7 +6,8 @@ import { it } from 'node:test'
 import { DATA_ROOT, ENGINE_DIRS, MODEL_DIRS, PROJECT_ROOT } from '../modules/art-studio/config.js'
 import { planDrawing, importReferences } from '../modules/art-studio/mcp/drawing.js'
 import { CONTROL_LORAS, KREA_IDENTITY, KREA_STYLE } from '../modules/art-studio/rules/catalog.js'
-import { MOSS_EDIT_LORA } from '../modules/art-studio/rules/media-modes.js'
+import { kreaIdentityEdit, kreaIdentityPair, kreaReferencePlan, MOSS_EDIT_LORA, referenceNumbers } from '../modules/art-studio/rules/media-modes.js'
+import { resolveLoras } from '../modules/art-studio/execution/reference-inputs.js'
 
 assert.equal(PROJECT_ROOT, process.env.DSS_ART_TEST_ROOT)
 const refPaths = ['source.png', 'character.png'].map((name) => path.join(DATA_ROOT, name))
@@ -40,6 +41,62 @@ it('复刻按用途排列原图与人设图，原有图号冲突时不悄悄换�
   assert.throws(() => planDrawing({ mode: 'moss-ref-edit', prompt: '雨夜', refPaths }), /逐张标明用途/)
   assert.deepEqual(planDrawing({ prompt: '雨夜', refPaths, refRoles: ['角色', '姿势'] }).refRoles, ['姿势', '角色'])
   assert.equal(planDrawing({ ...pair, intent: undefined, refRoles: ['服装', '背景'] }).mode, 'moss-ref-edit')
+})
+
+it('Krea2 明确指定身份复刻才走双图身份编辑，画风和控制沿用各自的路径', () => {
+  const krea = { ...pair, engine: 'krea2' }
+  const reversed = { ...krea, refRoles: ['角色', '通用'], refPaths: [...refPaths].reverse() }
+  const req = planDrawing(reversed)
+  assert.equal(kreaIdentityPair(req), true)
+  assert.equal(kreaIdentityEdit(req), true)
+  assert.deepEqual(req.refPaths, refPaths)
+  assert.deepEqual(req.refRoles, pair.refRoles)
+  assert.deepEqual(req.loras, [{ file: KREA_IDENTITY, strength: 0.9 }])
+  assert.equal(req.prompt, pair.prompt)
+  assert.deepEqual(referenceNumbers('画面构图一致，第一张人设，图片 2 的场景，Image1'), [1, 2, 1])
+  assert.throws(() => planDrawing({ ...reversed, prompt: '图片1的人放进图片2' }), /图号/)
+  assert.throws(() => planDrawing({ ...krea, refRoles: ['姿势', '角色'] }), /通用/)
+  assert.throws(() => planDrawing({ ...krea, refPaths: [refPaths[0], refPaths[0]] }), /同一文件/)
+  assert.throws(() => resolveLoras({ ...req, refRoles: ['角色', '角色'] }), /一张人设图/)
+  assert.throws(() => resolveLoras({ ...req, refRoles: ['角色', '画风'] }), /MOSS/)
+  assert.throws(() => resolveLoras({ ...req, refRoles: ['背景', '画风'] }), /MOSS/)
+  const manual = { file: KREA_STYLE, strength: 0.72 }
+  const style = resolveLoras({ ...req, refRoles: ['画风', '画风'], loras: [manual] })
+  assert.equal(kreaIdentityEdit(style), false)
+  assert.deepEqual(style.loras, [manual])
+  const control = planDrawing({ ...krea, intent: undefined, refRoles: ['姿势', '角色'] })
+  assert.equal(kreaIdentityEdit(control), false)
+  assert.deepEqual(control.loras, [{ file: CONTROL_LORAS.pose.file, strength: 0.6 }, ...req.loras!])
+  const pose = { file: CONTROL_LORAS.pose.file, strength: 0.42 }
+  assert.deepEqual(resolveLoras({ ...control, loras: [pose] }).loras, [pose, ...req.loras!])
+  assert.deepEqual(resolveLoras({ ...control, refRoles: ['姿势', '画风'], loras: [manual, pose] }).loras, [pose, manual])
+  assert.throws(() => resolveLoras({ ...req, refRoles: ['姿势', '画风'], loras: [manual] }), /controlType/)
+  assert.throws(() => resolveLoras({ ...control, loras: [{ ...pose, strength: 0 }] }), /强度/)
+  assert.throws(() => resolveLoras({ ...control, loras: [CONTROL_LORAS.lineart] }), /冲突/)
+  const handpicked = { ...req, refRoles: ['通用', '通用'] as const, loras: [pose] }
+  assert.deepEqual(kreaReferencePlan(handpicked, []), { loras: [pose] })
+  assert.throws(() => planDrawing(handpicked), /controlType/)
+  assert.equal(kreaIdentityEdit({ ...req, refRoles: undefined }), false)
+  assert.equal(kreaIdentityEdit({ ...req, controlType: 'depth' }), false)
+  assert.deepEqual(resolveLoras({ ...req, refRoles: ['通用', '通用'], loras: [manual] }).loras, [manual])
+})
+
+it('网页预览和入队按角色或画风补权重，手选保留强度，缺失或重名不串用', () => {
+  const files = [{ filename: KREA_IDENTITY }, { filename: KREA_STYLE }]
+  const extra = { file: 'grade.safetensors', strength: 0.43 }
+  const style = kreaReferencePlan({ refRoles: ['画风'], loras: [extra] }, files)
+  assert.deepEqual(style.auto, { file: KREA_STYLE, strength: 0.9 })
+  assert.deepEqual(style.loras, [style.auto, extra])
+  const variants = ['a/', 'b/'].map(dir => ({ filename: dir + KREA_IDENTITY }))
+  assert.match(kreaReferencePlan({ refRoles: ['角色'] }, variants).error!, /重名/)
+  assert.match(kreaReferencePlan({ refRoles: ['画风'] }, [...variants, { filename: KREA_STYLE, sizeBytes: 0 }]).error!, /缺失/)
+  assert.match(kreaReferencePlan({ refRoles: ['角色'], loras: style.loras }, files).error!, /冲突/)
+  const role = { file: 'people/krea2_identity_edit_v2.safetensors', strength: 0.81 }
+  assert.deepEqual(kreaReferencePlan({ refRoles: ['角色'], loras: [role, extra] }, files), { loras: [role, extra] })
+  const http = resolveLoras({ engine: 'krea2', mode: 'krea2-ref', prompt: '雨夜', refPaths: [refPaths[0]], refRoles: ['角色'] })
+  assert.equal(kreaIdentityEdit(http), true)
+  assert.deepEqual(http.loras, [{ file: KREA_IDENTITY, strength: 0.9 }])
+  assert.deepEqual(resolveLoras(http), http)
 })
 
 it('单张图按角色、画风、姿势选适配器，普通文生图不附加 LoRA', () => {
@@ -76,13 +133,15 @@ it('只向本机导入明确指定的静态图，先检查所有文件，缺图�
   const uploaded = path.join(DATA_ROOT, 'imported.png')
   fs.writeFileSync(source, Buffer.from('89504e470d0a1a0a0000000d', 'hex'))
   fs.writeFileSync(refPaths[1], 'already imported')
-  const send = t.mock.method(globalThis, 'fetch', async (_url, options) => {
+  const send = t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
     assert.equal(options.redirect, 'error')
+    assert.ok(options.body instanceof Blob)
     fs.writeFileSync(uploaded, Buffer.from(await options.body.arrayBuffer()))
     return Response.json({ fullPath: uploaded })
   })
   const local = 'http://127.0.0.1:12345'
   const req = planDrawing({ ...pair, refPaths: [source, second] })
+  assert.throws(() => planDrawing({ engine: 'krea2', prompt: '雨夜', refPaths: [source, second], refRoles: ['角色', '画风'] }), /MOSS/)
   await assert.rejects(importReferences(req, local), /角色.*不存在/)
   fs.writeFileSync(second, 'not an image')
   await assert.rejects(importReferences(req, local), /格式不符/)

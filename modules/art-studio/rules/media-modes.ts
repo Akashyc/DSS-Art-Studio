@@ -11,17 +11,109 @@ export const h3FrameCount = (frames: number) => Math.ceil((frames - 5) / 17) * 1
 export const REF_ROLES = ['通用', '角色', '服装', '姿势', '背景', '画风'] as const
 export type ReferenceRole = typeof REF_ROLES[number]
 
-export function mossPortraitPair({ mode, refPaths, refRoles }: {
-  mode: TaskMode; refPaths?: readonly string[]; refRoles?: readonly ReferenceRole[]
-}) {
+export function referenceNumbers(prompt: string): number[] {
+  if (typeof prompt !== 'string') return []
+  const matches = prompt.matchAll(/(?:(?<!构)图(?:片)?\s*|第(?=[一二三四1-4]张)|\b(?:Picture|Image)\s*)([一二三四1-4])(?!\d|致|样)/gi)
+  return Array.from(matches, ([, n]) => Number(n) || '一二三四'.indexOf(n) + 1)
+}
+
+interface ReferenceInput {
+  mode: TaskMode
+  refPaths?: readonly string[]
+  refRoles?: readonly ReferenceRole[]
+  controlType?: ControlType
+}
+
+export function mossPortraitPair({ mode, refPaths, refRoles }: ReferenceInput) {
   return mode === 'moss-ref-edit' && refPaths?.length === 2 && refRoles?.length === 2 &&
     refRoles.includes('角色') && (refRoles.includes('通用') || refRoles.includes('姿势'))
+}
+
+export function kreaIdentityPair({ mode, refPaths, refRoles, controlType }: ReferenceInput) {
+  return mode === 'krea2-ref' && !controlType && refPaths?.length === 2 && refRoles?.length === 2 &&
+    refRoles.includes('角色') && refRoles.includes('通用')
+}
+
+export function kreaIdentityEdit(request: ReferenceInput) {
+  return kreaIdentityPair(request) || (request.mode === 'krea2-ref' && !request.controlType &&
+    request.refPaths?.length === 1 && request.refRoles?.length === 1 && request.refRoles[0] === '角色')
+}
+
+export const KREA_IDENTITY = 'krea2_identity_edit_v2_r64.safetensors'
+export const KREA_STYLE = 'krea2_style_reference.safetensors'
+export const KREA_CONTROL_FILES = {
+  lineart: 'krea2_lineart_edit_v1.safetensors', coarse: 'krea2_lineart_coarse_edit_v1.safetensors',
+  pose: 'krea2_turbo_openpose_controlnet.safetensors', depth: 'krea2_unidepth_depth_exp_v1.safetensors'
+}
+const identityFiles = [KREA_IDENTITY, 'krea2_identity_edit_v2.safetensors']
+const loraName = (file: string) => file.split(/[\\/]/).pop()!.toLowerCase()
+
+export function isKreaControlLora(file: string) {
+  return Object.values(KREA_CONTROL_FILES).includes(loraName(file))
+}
+
+export function isKreaReferenceLora(file: string) {
+  const name = loraName(file)
+  return name === KREA_STYLE || identityFiles.includes(name)
+}
+
+type ReferenceLora = { file: string; strength: number }
+export function kreaReferencePlan({ refRoles: roles = [], loras: selected = [], controlType }: {
+  refRoles?: readonly ReferenceRole[]; loras?: readonly ReferenceLora[]; controlType?: ControlType
+}, files: readonly { filename: string; sizeBytes?: number }[]): {
+  loras: ReferenceLora[]; error?: string; auto?: ReferenceLora
+} {
+  const loras = [...selected]
+  const conflict = controlConflict(controlType || '', roles[0])
+  if (conflict) return { loras, error: conflict }
+  if (roles[0] === '姿势' && !controlType) return { loras, error: '首图标为姿势时需要提取人物骨架，请指定 controlType="pose"。' }
+  if (roles[1] === '姿势') return { loras, error: 'Krea2 只从首图提取姿势。请同时调整图片和用途顺序，或改用 MOSS。' }
+  const identity = roles.includes('角色')
+  const style = roles.includes('画风')
+  if (identity && style) {
+    return { loras, error: '角色和画风分属不同图片，请用 MOSS 分别指定用途。' }
+  }
+  if (identity && roles.length === 2 && !controlType && !roles.includes('通用')) {
+    return { loras, error: 'Krea2 身份编辑需要一张人设图和一张通用原图。其他组合请用 MOSS 多图参考编辑。' }
+  }
+  if (style && (roles.includes('背景') || roles.includes('服装'))) {
+    return { loras, error: '画风与服装或背景分开参考时，请用 MOSS 多图参考编辑。' }
+  }
+  const need = identity ? identityFiles : style ? [KREA_STYLE] : undefined
+  const controls = loras.filter(({ file }) => isKreaControlLora(file))
+  const control = controls[0]
+  if (controls.length > 1 || (control && controlType && control.file !== KREA_CONTROL_FILES[controlType]) ||
+      (control && !controlType && need)) {
+    return { loras, error: '控制 LoRA 与参考用途冲突。请只保留与首图控制类型一致的权重。' }
+  }
+  if (control && control.strength <= 0) return { loras, error: '控制图所需的 LoRA 强度须大于 0：' + control.file }
+  const references = loras.filter(({ file }) => isKreaReferenceLora(file))
+  if (references.length > 1) return { loras, error: '参考适配器重复或冲突。人物身份和画风参考只能选择其中一份。' }
+  if (references.length) {
+    const { file, strength } = references[0]
+    if (strength <= 0 || (need && !need.includes(loraName(file)))) {
+      return { loras, error: '参考适配器与用途或强度冲突：' + file + '。请核对图片用途或让工坊自动选择。' }
+    }
+    return { loras }
+  }
+  if (!need) {
+    if (!controlType && !control && !loras.some(l => /identity_edit|style_reference|general_edit/i.test(l.file) && l.strength > 0)) {
+      return { loras, error: 'Krea2 需要明确参考用途。请标为角色、画风或姿势，通用改图可选 MOSS。' }
+    }
+    return { loras }
+  }
+  const candidates = files.filter(f => f.sizeBytes !== 0 && need.includes(loraName(f.filename)))
+  const file = need.find(name => candidates.some(f => f.filename === name)) ??
+    (candidates.length === 1 ? candidates[0].filename : undefined)
+  if (!file) return { loras, error: 'Krea2 ' + (identity ? '人物' : '画风') + '参考适配器缺失或重名，请核对 ' + need[0] }
+  const auto = { file, strength: 0.9 }
+  return { loras: [auto, ...loras], auto }
 }
 
 export const MOSS_EDIT_LORA = 'moss_image_edit_lora_rank_64_bf16.safetensors'
 
 export function isMossEditLora(file: string): boolean {
-  const name = file.split(/[\\/]/).pop()?.toLowerCase()
+  const name = loraName(file)
   return name === MOSS_EDIT_LORA || name === 'moss_image_edit_lora.safetensors'
 }
 

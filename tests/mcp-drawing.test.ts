@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { it } from 'node:test'
-import { DATA_ROOT, MODEL_DIRS, PROJECT_ROOT } from '../modules/art-studio/config.js'
+import { DATA_ROOT, ENGINE_DIRS, MODEL_DIRS, PROJECT_ROOT } from '../modules/art-studio/config.js'
 import { planDrawing, importReferences } from '../modules/art-studio/mcp/drawing.js'
 import { CONTROL_LORAS, KREA_IDENTITY, KREA_STYLE } from '../modules/art-studio/rules/catalog.js'
 import { MOSS_EDIT_LORA } from '../modules/art-studio/rules/media-modes.js'
@@ -20,6 +20,9 @@ for (const [engine, files] of [
 }
 
 it('复刻按用途排列原图与人设图，原有图号冲突时不悄悄换图', () => {
+  assert.throws(() => planDrawing(pair), /moss-server\.exe/)
+  fs.mkdirSync(path.join(ENGINE_DIRS.moss, 'bin'), { recursive: true })
+  fs.writeFileSync(path.join(ENGINE_DIRS.moss, 'bin', 'moss-server.exe'), 'fixture')
   const req = planDrawing({ ...pair, refPaths: [...refPaths].reverse(), refRoles: ['角色', '通用'] })
   assert.equal(req.mode, 'moss-ref-edit')
   assert.deepEqual(req.refPaths, refPaths)

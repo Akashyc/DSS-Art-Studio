@@ -9,7 +9,7 @@ import { after, describe, it } from 'node:test'
 import { DATA_ROOT, ENGINE_DIRS, MODEL_DIRS, PROJECT_ROOT } from '../modules/art-studio/config.js'
 import { SingleGpuQueue, taskQueue, type StudioTask } from '../modules/art-studio/execution/queue.js'
 import { krea2Adapter } from '../modules/art-studio/execution/engines/krea2.js'
-import { mossAdapter } from '../modules/art-studio/execution/engines/moss.js'
+import { mossAdapter, portraitInputs } from '../modules/art-studio/execution/engines/moss.js'
 import { telaAdapter } from '../modules/art-studio/execution/engines/tela.js'
 import { checkResources } from '../modules/art-studio/execution/resources.js'
 import {
@@ -199,6 +199,13 @@ describe('图像视频任务恢复、复现与交付', () => {
     fs.writeFileSync(refPaths[0], 'pose')
     assert.throws(() => queue.submit(req), /参考图 2（角色）不存在/)
     fs.writeFileSync(refPaths[1], 'character')
+    const split = {
+      references: { images: [refPaths[0]], max_edge: 768 },
+      vision_references: { images: [refPaths[1]], max_pixels: 200000 }
+    }
+    assert.deepEqual(portraitInputs(req, 768), split)
+    assert.deepEqual(portraitInputs({ ...req, refPaths: [...refPaths].reverse(), refRoles: ['角色', '通用'] }, 768), split)
+    assert.equal(portraitInputs({ ...req, refRoles: ['服装', '角色'] }, 768), undefined)
     fs.writeFileSync(path.join(dir, 'fake_' + MOSS_EDIT_LORA), 'other')
     assert.throws(() => queue.submit(req), /缺少编辑适配器/)
     const copies = ['a/', 'b/'].map((dir) => ({ filename: dir + MOSS_EDIT_LORA }))
@@ -210,6 +217,10 @@ describe('图像视频任务恢复、复现与交付', () => {
     assert.throws(() => queue.submit({ ...req, loras: [style] }), /缺少模型文件/)
     fs.writeFileSync(path.join(dir, style.file), 'style')
     assert.throws(() => queue.submit({ ...req, loras: [style, style] }), /重复/)
+    assert.throws(() => queue.submit({ ...req, refPaths: [refPaths[0], refPaths[0]] }), /同一文件/)
+    assert.throws(() => queue.submit(req), /moss-server\.exe/)
+    fs.mkdirSync(ENGINE_DIRS.moss, { recursive: true })
+    fs.writeFileSync(path.join(ENGINE_DIRS.moss, 'moss-server.exe'), 'fixture')
     let first = true
     t.mock.method(mossAdapter, 'run', async ({ request, outputDir }: EngineRunContext) => {
       assert.deepEqual(request.refPaths, refPaths)

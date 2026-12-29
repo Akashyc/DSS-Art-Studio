@@ -11,6 +11,13 @@ export const h3FrameCount = (frames: number) => Math.ceil((frames - 5) / 17) * 1
 export const REF_ROLES = ['通用', '角色', '服装', '姿势', '背景', '画风'] as const
 export type ReferenceRole = typeof REF_ROLES[number]
 
+export function mossPortraitPair({ mode, refPaths, refRoles }: {
+  mode: TaskMode; refPaths?: readonly string[]; refRoles?: readonly ReferenceRole[]
+}) {
+  return mode === 'moss-ref-edit' && refPaths?.length === 2 && refRoles?.length === 2 &&
+    refRoles.includes('角色') && (refRoles.includes('通用') || refRoles.includes('姿势'))
+}
+
 export const MOSS_EDIT_LORA = 'moss_image_edit_lora_rank_64_bf16.safetensors'
 
 export function isMossEditLora(file: string): boolean {

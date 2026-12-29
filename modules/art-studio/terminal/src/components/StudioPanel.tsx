@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
-import { CONTROL_LABELS, REF_ROLES, type ReferenceRole, MEDIA_TOOLS, controlConflict, h3FrameCount, isMediaTool, isMossEditLora, mossEditFile, withMossEdit, type ControlType } from '../../../rules/media-modes'
+import { CONTROL_LABELS, REF_ROLES, type ReferenceRole, MEDIA_TOOLS, controlConflict, h3FrameCount, isMediaTool, isMossEditLora, mossEditFile, mossPortraitPair, withMossEdit, type ControlType } from '../../../rules/media-modes'
 import type {
   ArtworkVersion,
   AssetInventoryResponse,
@@ -253,6 +253,8 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   )
   const localModels = inventory?.localModels[engine]
   const mossRefEdit = engine === 'moss' && mode === 'moss-ref-edit'
+  const refPaths = supportsRef ? refInputs.map((r) => r.path) : []
+  const refRoles = supportsRef ? refInputs.map((r) => r.role || '通用') : undefined
   const { editFile, selectableLoras } = useMemo(() => {
     const files = localModels?.loras || []
     return mossRefEdit
@@ -607,8 +609,8 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     maskPath: mode === 'moss-inpaint' ? maskPath || undefined : undefined,
     firstFramePath: mode === 'tela-video' ? firstFrame?.path : undefined,
     lastFramePath: mode === 'tela-video' ? lastFrame?.path : undefined,
-    refPaths: supportsRef ? refInputs.map((r) => r.path) : [],
-    refRoles: supportsRef ? refInputs.map((r) => r.role || '通用') : undefined,
+    refPaths,
+    refRoles,
     refPins: mode === 'tela-video' && refInputs.some((r) => r.pin != null) ? refInputs.map((r) => r.pin ?? null) : undefined,
     sourceVersionId: parentId,
     dryRun
@@ -1502,7 +1504,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
               )}
               {mode === 'moss-ref-edit' && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
-                  <span style={{ fontSize: 12, color: 'var(--text-dim)', fontWeight: 600 }}>参考图解析精度：</span>
+                  <span style={{ fontSize: 12, color: 'var(--text-dim)', fontWeight: 600 }}>参考图解析精度</span>
                   <div className="size-chips">
                     {[
                       { val: 512, label: '512px · 省显存' },
@@ -1519,6 +1521,9 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                       </button>
                     ))}
                   </div>
+                  {mossPortraitPair({ mode, refPaths, refRoles }) && (
+                    <span style={{ fontSize: 12, color: 'var(--text-dim)' }}>此处只调整原图精度，角色图单独提取外观。</span>
+                  )}
                 </div>
               )}
             </div>

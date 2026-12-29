@@ -235,7 +235,7 @@ export const ASSET_CATALOG: CatalogEntry[] = [
         expectedSize: 371344189,
         extractZip: true,
         verifyRelativePath: 'moss-infer.exe',
-        note: 'RTX 50 系 / CUDA 13 驱动选 mossinfer-2.4.0-windows-cu13-x86_64.zip（自带完整 CUDA 运行库，无需系统安装 CUDA）；旧版 CUDA 12 驱动可选 mossinfer-2.4.0-windows-cu12-x86_64.zip。解压到下方目录确保包含 moss-infer.exe。'
+        note: 'RTX 50 系 / CUDA 13 驱动选 mossinfer-2.4.0-windows-cu13-x86_64.zip（自带完整 CUDA 运行库，无需系统安装 CUDA）。旧版 CUDA 12 驱动可选 mossinfer-2.4.0-windows-cu12-x86_64.zip。请保留完整目录结构。常规生成使用 moss-infer.exe，双图复刻另需同包的 moss-server.exe。'
       }
     ]
   },

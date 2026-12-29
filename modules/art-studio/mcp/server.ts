@@ -54,7 +54,7 @@ const TOOLS = [
         cfg: { type: 'number', description: '提示词引导强度' },
         denoise: { type: 'number', description: '图生图或局部重绘的重绘幅度' },
         batchCount: { type: 'integer', minimum: 1, maximum: 8 },
-        referenceMaxEdge: { type: 'integer', description: 'MOSS 参考图解析长边，默认 1024。' },
+        referenceMaxEdge: { type: 'integer', description: 'MOSS 参考图解析长边，默认 1024。双图复刻时只调整原图，人设图单独提取外观。' },
         seed: { type: 'number', description: '随机种子（0 为随机）' },
         frames: { type: 'number', description: 'H3 生成或编辑的帧数，如 73≈3 秒' },
         audioMode: { type: 'string', enum: ['off', 'sync', 'keep'], description: '视频音频模式' },

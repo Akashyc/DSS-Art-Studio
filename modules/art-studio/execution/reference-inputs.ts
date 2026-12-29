@@ -1,7 +1,9 @@
 import fs from 'node:fs'
+import path from 'node:path'
+import { RUNTIME_ROOT } from '../config.js'
 import { CONTROL_LORAS } from '../rules/catalog.js'
-import { isMossEditLora, MOSS_EDIT_LORA, mossEditFile, withMossEdit } from '../rules/media-modes.js'
-import { assertDataFile, assertModelFile, ValidationError, type GenerationRequest } from '../rules/validator.js'
+import { isMossEditLora, MOSS_EDIT_LORA, mossEditFile, mossPortraitPair, withMossEdit } from '../rules/media-modes.js'
+import { assertDataFile, assertInsideRoot, assertModelFile, findEngineBinary, ValidationError, type GenerationRequest } from '../rules/validator.js'
 import { scanLocalModels } from './assets.js'
 
 export function resolveLoras(request: GenerationRequest): GenerationRequest {
@@ -28,6 +30,16 @@ export function resolveLoras(request: GenerationRequest): GenerationRequest {
     const key = process.platform === 'win32' ? full.toLowerCase() : full
     if (seen.has(key)) throw new ValidationError('重复指定了同一个 LoRA，请合并强度：' + file)
     seen.add(key)
+  }
+  if (mossPortraitPair(request)) {
+    if (!path.relative(request.refPaths![0], request.refPaths![1])) {
+      throw new ValidationError('原图与人设图不能使用同一文件。')
+    }
+    const server = findEngineBinary('moss', 'moss-server.exe')
+    const stat = server && fs.statSync(assertInsideRoot(server, RUNTIME_ROOT, 'moss-server.exe'), { throwIfNoEntry: false })
+    if (!stat || !stat.isFile() || !stat.size) {
+      throw new ValidationError('MOSS 双图复刻需要 moss-server.exe。请到「引擎与模型 → MOSS → 手动下载指路」补齐 MossInfer 2.4.0 完整包并重新扫描。')
+    }
   }
   return loras.length ? { ...request, loras } : request
 }

@@ -3,7 +3,7 @@ import path from 'node:path'
 import { DATA_ROOT, SERVER_HOST } from '../config.js'
 import { CONTROL_LORAS, KREA_IDENTITY, KREA_STYLE } from '../rules/catalog.js'
 import { loadActiveHardwareProfile } from '../rules/hardware.js'
-import { isMossEditLora } from '../rules/media-modes.js'
+import { isMossEditLora, mossPortraitPair } from '../rules/media-modes.js'
 import { assertDataFile, validateGenerationRequest, type GenerationRequest } from '../rules/validator.js'
 import { resolveLoras } from '../execution/reference-inputs.js'
 import { scanLocalModels } from '../execution/assets.js'
@@ -80,8 +80,7 @@ export function planDrawing(args: Record<string, unknown>): GenerationRequest {
   if (req.mode === 'moss-ref-edit' && refs.length > 1 && !roles.length) {
     throw new Error('多图编辑需要逐张标明用途。请按 refPaths 的顺序填写 refRoles，避免把人设图当作原图。')
   }
-  const pair = req.mode === 'moss-ref-edit' && roles.length === 2 && roles.includes('角色') && (roles.includes('通用') || roles.includes('姿势'))
-  if (recreate || pair) {
+  if (recreate || mossPortraitPair(req)) {
     if (new Set(refs.map((file) => path.resolve(file).toLowerCase())).size !== refs.length) {
       throw new Error('原图与人设图不能重复使用同一文件，请补齐另一张图片。')
     }

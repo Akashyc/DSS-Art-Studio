@@ -123,6 +123,7 @@ const guideText = `DSS 艺术工坊 · Art Studio（Windows x64 绿色便携版 
 4. 独立原型的 Agent 连接（MCP）。Nexus 整合版沿用原宿主配置。
    - 打开网页顶部「Agent 连接」，可直接一键复制适配当前绿色版路径的 MCP 配置，接入 Codex / Cursor / Antigravity / DeepSeek Harness 等客户端。
    - MOSS 多图参考编辑会自动加载编辑适配器，强度为 1.0。缺少时请在「引擎与模型」安装。
+   - 双图复刻使用 MossInfer 2.4.0 完整包里的 moss-server.exe。选「通用」或「姿势」的原图用于编辑，选「角色」的人设图单独提取外观。任务结束后程序自动退出。
    - 用人设图复刻另一张图片时，art_generate 传 intent="recreate"，refPaths 按原图、人设图的顺序，refRoles 填 ["通用","角色"]。只借原图动作用 ["姿势","角色"]。
    - 指定的外部图片在预检时也会导入本机 data/inputs。用 art_task_status 查看成品实际采用的图片和 LoRA。
 

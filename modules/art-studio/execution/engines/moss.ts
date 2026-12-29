@@ -4,10 +4,23 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { ENGINE_DIRS, MODEL_DIRS } from '../../config.js'
 import { assertDataFile, assertEngineBinary, assertModelFile, findEngineBinary } from '../../rules/validator.js'
+import { mossPortraitPair } from '../../rules/media-modes.js'
+import { runMossServer } from './moss-server.js'
 import { mediaSource, runMediaTool } from './media.js'
 import type { EngineAdapter, EngineDoctorResult, EngineRunContext, EngineRunResult } from './types.js'
 
 const execFileAsync = promisify(execFile)
+
+export function portraitInputs(request: EngineRunContext['request'], maxEdge: number) {
+  if (!mossPortraitPair(request)) return
+  const portrait = request.refRoles!.indexOf('角色')
+  const images = request.refPaths!.map((file) => assertDataFile(file, '参考图片'))
+  // 人设只交给视觉编码器，避免半身像叠在原图的空间位置上。
+  return {
+    references: { images: [images[1 - portrait]], max_edge: maxEdge },
+    vision_references: { images: [images[portrait]], max_pixels: 200000 }
+  }
+}
 
 export const mossAdapter: EngineAdapter = {
   async doctor(): Promise<EngineDoctorResult> {
@@ -50,7 +63,6 @@ export const mossAdapter: EngineAdapter = {
   },
 
   async run(ctx: EngineRunContext): Promise<EngineRunResult> {
-    const exe = assertEngineBinary('moss', 'moss-infer.exe')
     const { request, profile, outputDir, tempDir, signal, onLog } = ctx
     fs.mkdirSync(outputDir, { recursive: true })
     fs.mkdirSync(tempDir, { recursive: true })
@@ -93,6 +105,44 @@ export const mossAdapter: EngineAdapter = {
     const seed = request.seed!
     const memMode = profile.vramGb <= 8 ? 'min_memory' : profile.vramGb <= 16 ? 'balanced' : 'max_speed'
 
+    const maxEdge = Math.max(256, Math.min(1536, Math.floor((request.referenceMaxEdge ?? 1024) / 16) * 16))
+    const inputs = portraitInputs(request, maxEdge)
+    const loras = (request.loras || []).map(({ file, strength }) => ({
+      path: assertModelFile('moss', 'loras', file), strength
+    }))
+    const applied = { diffusionFile, textEncoderFile, vaeFile, width: request.width ?? profile.moss.defaultWidth,
+      height: request.height ?? profile.moss.defaultHeight, denoise: canvas ? request.denoise ?? 0.75 : undefined,
+      steps, cfg, seed, loras: request.loras || [] }
+
+    if (inputs) {
+      const server = assertEngineBinary('moss', 'moss-server.exe')
+      const commandPreview = 'moss-server.exe ' + (request.dryRun ? 'check' : 'generate') +
+        ' · 编辑参考 ' + inputs.references.images[0] + ' · 角色视觉参考 ' + inputs.vision_references.images[0]
+      onLog('[MOSS] ' + commandPreview)
+      const { summary, report } = await runMossServer(ctx, server, {
+        model: configDir, dit_file: diffusionPath, text_encoder_file: textEncoderPath, vae_file: vaePath,
+        tier: 'high', mode: memMode, vram_budget_bytes: profile.vramGb * 1024 ** 3, cache_dir: tempDir
+      }, {
+        prompt: request.prompt.trim(), negative_prompt: request.negativePrompt?.trim() || '',
+        width, height, steps, cfg, seed, uncond_skip_layers: [22], loras, ...inputs,
+        output: request.dryRun ? undefined : outputFile
+      })
+      if (request.dryRun) return { outputPath: '', mediaType: 'image', commandPreview, dryRunOnly: true, stdoutSummary: summary }
+      if (!report || report.references.count !== 1 || report.steps_run !== steps ||
+          report.loras.length !== loras.length || !fs.statSync(outputFile).size) {
+        throw new Error('MOSS 双图复刻的参考图、采样步数、适配器或成品不完整。')
+      }
+      const actual = applied.loras.map(({ file }, i) => {
+        const used = report.loras[i]
+        if (used.file !== path.basename(file) || used.adapters < 1) throw new Error('MOSS 未按预期使用适配器：' + file)
+        return { file, strength: used.strength }
+      })
+      onLog('[MOSS] ' + summary)
+      return { outputPath: outputFile, mediaType: 'image', commandPreview,
+        applied: { ...applied, referenceMaxEdge: maxEdge, seed: report.seed_used, loras: actual } }
+    }
+
+    const exe = assertEngineBinary('moss', 'moss-infer.exe')
     // MossInfer 2.4.0 uses `generate` for rendering and `check` for dry-run preflight
     const subcommand = request.dryRun ? 'check' : 'generate'
     const args: string[] = [
@@ -127,19 +177,12 @@ export const mossAdapter: EngineAdapter = {
       }
     }
     if (request.mode === 'moss-ref-edit' && request.refPaths && request.refPaths.length > 0) {
-      const rawMaxEdge = request.referenceMaxEdge ?? 1024
-      const clampedEdge = Math.max(256, Math.min(1536, Math.floor(rawMaxEdge / 16) * 16))
-      args.push('--reference-max-edge', String(clampedEdge), '--skip-layers', '22')
+      args.push('--reference-max-edge', String(maxEdge), '--skip-layers', '22')
       for (const ref of request.refPaths) {
         args.push('--reference', assertDataFile(ref, '参考图片'))
       }
     }
-    if (request.loras && request.loras.length > 0) {
-      for (const lora of request.loras) {
-        const loraPath = assertModelFile('moss', 'loras', lora.file)
-        args.push('--lora', loraPath, '--lora-scale', String(lora.strength))
-      }
-    }
+    for (const lora of loras) args.push('--lora', lora.path, '--lora-scale', String(lora.strength))
 
     const commandPreview = `moss-infer.exe ${args.map((a) => (a.includes(' ') ? `"${a}"` : a)).join(' ')}`
     onLog(`[MOSS] 执行命令: ${commandPreview}`)
@@ -195,9 +238,6 @@ export const mossAdapter: EngineAdapter = {
     if (!fs.existsSync(outputFile)) {
       throw new Error(`MOSS 未生成输出文件：${outputFile}`)
     }
-    return { outputPath: outputFile, mediaType: 'image', commandPreview, imageSize,
-      applied: { diffusionFile, textEncoderFile, vaeFile, width: request.width ?? profile.moss.defaultWidth,
-        height: request.height ?? profile.moss.defaultHeight, denoise: canvas ? request.denoise ?? 0.75 : undefined,
-        steps, cfg, seed, loras: request.loras || [] } }
+    return { outputPath: outputFile, mediaType: 'image', commandPreview, imageSize, applied }
   }
 }

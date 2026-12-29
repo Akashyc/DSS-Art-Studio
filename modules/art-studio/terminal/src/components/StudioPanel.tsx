@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
-import { CONTROL_LABELS, REF_ROLES, type ReferenceRole, MEDIA_TOOLS, MOSS_FOUR_STEP, accelerationIssue, isKreaReferenceLora, kreaIdentityEdit, kreaReferencePlan, h3FrameCount, isMediaTool, isMossEditLora, mossEditFile, mossPortraitPair, withMossEdit, type ControlType } from '../../../rules/media-modes'
+import {
+  CONTROL_LABELS, REF_ROLES, MEDIA_TOOLS, MOSS_FOUR_STEP, accelerationIssue, h3FrameCount,
+  isKreaReferenceLora, isMediaTool, isMossEditLora, isMossFourStep, kreaIdentityEdit, kreaReferencePlan,
+  mossEditFile, mossPortraitPair, withMossEdit, type ControlType, type ReferenceRole
+} from '../../../rules/media-modes'
 import type {
   ArtworkVersion,
   AssetInventoryResponse,
@@ -16,6 +20,7 @@ import type { UseLoraPayload } from './LoraCenterPanel'
 import { LoraPickerModal } from './LoraPickerModal'
 import { RefCropModal } from './RefCropModal'
 import { TaskQueueSidebar } from './TaskQueueSidebar'
+import { QuickDraw } from './QuickDraw'
 
 export interface ChainedInput {
   engine: EngineId
@@ -86,8 +91,6 @@ const ENGINE_META: Record<EngineId, { title: string; subtitle: string; modes: Ar
 const manualLoras = (mode: TaskMode, items: StudioRecipe['loras']) =>
   mode === 'moss-ref-edit' ? items.filter((item) => !isMossEditLora(item.file)) : items
 
-const isMossFourStep = (file: string) => file.split(/[\\/]/).pop()?.toLowerCase() === MOSS_FOUR_STEP
-
 export const StudioPanel: React.FC<StudioPanelProps> = ({
   inventory,
   hardware,
@@ -106,6 +109,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   onPreviewImage,
   isActiveTab = true
 }) => {
+  const [quick, setQuick] = useState(false)
   const [engine, setEngine] = useState<EngineId>('tela')
   const [mode, setMode] = useState<TaskMode>('tela-image')
   const media = isMediaTool(mode) ? MEDIA_TOOLS[mode] : null
@@ -281,7 +285,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   const accelerationError = !inventory?.drawingFeatures?.accelerate8Gb
     ? '当前服务尚未加载 8 GB 加速，请重启工坊服务并刷新页面。'
     : accelerationIssue({
-      mode, diffusionFile, textEncoderFile, vaeFile, steps, cfg, width, height,
+      mode, prompt, diffusionFile, textEncoderFile, vaeFile, steps, cfg, width, height,
       batchCount: chainRefine ? 1 : batchCount, loras: enabledLoras
     }, hardware?.vramGb ?? 0)
   const accelerationBlocked = accelerate8Gb && !!accelerationError
@@ -360,6 +364,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   // Receive chained version from Gallery
   useEffect(() => {
     if (!chainedInput) return
+    setQuick(false)
     leaveDrawingMode()
     const tool = isMediaTool(chainedInput.mode) || chainedInput.mode === 'tela-video-edit'
     setEngine(chainedInput.engine)
@@ -389,6 +394,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   // Receive LoRA picked from LoRA Center
   useEffect(() => {
     if (!pendingLora) return
+    setQuick(false)
     if (mossRefEdit && pendingLora.engine === 'moss' && isMossEditLora(pendingLora.file)) {
       onConsumeLora()
       return
@@ -429,6 +435,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   // Receive full recipe replay from Gallery
   useEffect(() => {
     if (!replayVersion) return
+    setQuick(false)
     const p = replayVersion.params as Record<string, unknown>
     setAccelerate8Gb(p.accelerate8Gb === true)
     replayProjection.current = typeof p.mmprojFile === 'string' && typeof p.textEncoderFile === 'string'
@@ -879,11 +886,15 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
     if (oldService) return onToast('当前服务尚未加载此功能，请重启工坊服务后刷新页面。')
     if (assetId && !toolModel?.installed) return onToast('请在「引擎与模型」中安装' + (toolModel?.entry.name || '对应模型') + '。')
     if (chainRefine && !refinePrompt.trim()) return onToast('请填写 MOSS 精修指令。')
+    return submitTask(taskFields(dryRun))
+  }
+
+  const submitTask = async (params: Record<string, unknown>) => {
     setSubmitting(true)
     try {
-      const task = await api.submitTask(taskFields(dryRun))
+      const task = await api.submitTask(params)
       setExpandedTaskId(task.id)
-      onToast(dryRun ? `已提交参数预检任务 ${task.id}` : `已加入单卡串行队列：${task.id}`)
+      onToast(params.dryRun ? `已提交参数预检任务 ${task.id}` : `已加入单卡串行队列：${task.id}`)
     } catch (e) {
       onToast(e instanceof Error ? e.message : String(e))
     } finally {
@@ -901,7 +912,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
 
   // Keyboard shortcuts (Ctrl+Enter to submit, Esc to close modals, Ctrl+V to paste reference image)
   useEffect(() => {
-    if (!isActiveTab) return
+    if (!isActiveTab || quick) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (loraPickerOpen) setLoraPickerOpen(false)
@@ -933,11 +944,19 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('paste', onPaste)
     }
-  }, [isActiveTab, loraPickerOpen, showBatch, showRecipes, submitting, mode, handleSubmit])
+  }, [isActiveTab, quick, loraPickerOpen, showBatch, showRecipes, submitting, mode, handleSubmit])
 
   return (
     <div className="grid-studio">
       <div>
+        <div className="seg-control studio-entry" role="group" aria-label="创作方式">
+          <button type="button" aria-pressed={quick} className={'seg-btn' + (quick ? ' active' : '')} onClick={() => setQuick(true)}>一键出图</button>
+          <button type="button" aria-pressed={!quick} className={'seg-btn' + (!quick ? ' active' : '')} onClick={() => setQuick(false)}>手动创作</button>
+        </div>
+        <div hidden={!quick}>
+          <QuickDraw inventory={inventory} hardware={hardware} submitting={submitting} onSubmit={submitTask} onGoAssets={onGoAssets} />
+        </div>
+        <div hidden={quick}>
         {inventory && !anyEngineReady && (
           <div className="card" style={{ marginBottom: 16, borderColor: 'var(--accent)', background: 'linear-gradient(135deg, var(--accent-soft), var(--bg-card))' }}>
             <div className="card-header" style={{ marginBottom: 8 }}>
@@ -1219,7 +1238,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                     />
                   </div>
                   <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                    {engine === 'krea2'
+                    {engine === 'krea2' && !identity && !controlChoice
                       ? 'Krea2 单次加载底模连续出多张，均摊耗时更低'
                       : '自动递增种子连续排队出图并全部入库'}
                   </span>
@@ -1746,7 +1765,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
                   </button>
                 </div>
               )}
-              {!mossRefEdit && loras.length === 0 && (
+              {!mossRefEdit && !autoLora && !controlChoice && loras.length === 0 && (
                 <div
                   style={{
                     fontSize: 12,
@@ -2030,6 +2049,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
               )}
             </div>
           )}
+        </div>
         </div>
       </div>
 

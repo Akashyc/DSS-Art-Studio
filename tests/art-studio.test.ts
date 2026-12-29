@@ -26,6 +26,7 @@ import { loadResidentSettings, residentManager, saveResidentSettings } from '../
 import { addDatasetImage, applyTriggerToDataset, createDataset, deleteDataset } from '../modules/art-studio/execution/training-datasets.js'
 import { artworkParams, deleteArtworkVersion, getArtworkVersion } from '../modules/art-studio/execution/versions.js'
 import { HARDWARE_PROFILES } from '../modules/art-studio/rules/hardware.js'
+import { quickDrawing, quickPreset } from '../modules/art-studio/terminal/src/utils/quickDrawing.js'
 import { CONTROL_LORAS, MEDIA_ASSETS, RECOMMENDED_PRESETS } from '../modules/art-studio/rules/catalog.js'
 import { CONTROL_LABELS, isMediaTool, MOSS_EDIT_LORA, MOSS_FOUR_STEP, mossEditFile } from '../modules/art-studio/rules/media-modes.js'
 import { mediaSource, verifyVideo, replaceClip, checkVideo, dubClip } from '../modules/art-studio/execution/engines/media.js'
@@ -36,6 +37,26 @@ assert.equal(PROJECT_ROOT, process.env.DSS_ART_TEST_ROOT)
 const vram8g = HARDWARE_PROFILES.find((p) => p.id === 'vram-8g')!
 
 describe('DSS-Art-Studio 核心规则与隔离校验', () => {
+  it('一键出图只选就绪的绘画搭配，缺件时指出可补齐的搭配，不携带手动参考', () => {
+    const presets = RECOMMENDED_PRESETS.map(p => ({ ...p, ready: true, missingAssetIds: [] as string[] })).reverse()
+    const first = quickPreset(presets)!
+    assert.equal(first.id, 'krea2-turbo-fp8-8g')
+    first.ready = false
+    first.missingAssetIds = ['engine-sd-cpp']
+    assert.equal(quickPreset(presets)?.id, 'moss-sft-8g')
+    assert.equal(quickPreset(presets.filter(p => p.id.includes('edit'))), undefined)
+    for (const preset of presets.filter(p => p.ready && quickPreset([p]))) {
+      const task = quickDrawing(preset, vram8g, '  雪夜  ')
+      validateGenerationRequest(task, vram8g)
+      assert.equal(task.batchCount, 1)
+      assert.equal(task.prompt, '雪夜')
+      assert.ok(!('refPaths' in task) && !('refinePrompt' in task))
+      assert.deepEqual(task.loras, preset.defaultLoras ?? [])
+    }
+    const incomplete = presets.map(p => ({ ...p, ready: false, missingAssetIds: p.requiredAssetIds }))
+    assert.equal(quickPreset([...incomplete.filter(p => p.id !== first.id), first]), first)
+  })
+
   it('assertInsideRoot 允许目录内路径并拒绝目录穿越与外部路径', () => {
     const inside = path.join(DATA_ROOT, 'inputs', 'test.png')
     assert.equal(assertInsideRoot(inside, DATA_ROOT), path.resolve(inside))
@@ -357,7 +378,7 @@ describe('图像视频任务恢复、复现与交付', () => {
       loras: [{ file: 'local/' + MOSS_FOUR_STEP, strength: 1 }] }
     validateGenerationRequest(fast, vram8g)
     validateGenerationRequest(moss, vram8g)
-    for (const bad of [{ ...fast, vaeFile: 'alt' }, { ...fast, batchCount: 2 }, { ...fast, width: 1536 },
+    for (const bad of [{ ...fast, vaeFile: 'alt' }, { ...fast, batchCount: 2 }, { ...fast, width: 1536 }, { ...fast, prompt: '<lora:style:1>' },
       { ...moss, steps: 20 }, { ...moss, loras: [] }, { ...moss, loras: [{ file: MOSS_FOUR_STEP, strength: 0.5 }] }]) {
       assert.throws(() => validateGenerationRequest(bad, vram8g), /8 GB/)
     }

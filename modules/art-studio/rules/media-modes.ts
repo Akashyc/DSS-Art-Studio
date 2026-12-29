@@ -114,6 +114,7 @@ export function kreaReferencePlan({ refRoles: roles = [], loras: selected = [], 
 
 export const MOSS_EDIT_LORA = 'moss_image_edit_lora_rank_64_bf16.safetensors'
 export const MOSS_FOUR_STEP = 'moss_image_sft_4_steps_lora_v2_600_avg_rank_72_bf16.safetensors'
+export const isMossFourStep = (file: string) => loraName(file) === MOSS_FOUR_STEP
 export const KREA_TURBO = {
   diffusionFile: 'krea2_turbo_int8_convrot.safetensors',
   textEncoderFile: 'qwen3vl_4b_fp8_scaled.safetensors',
@@ -126,7 +127,7 @@ export const MOSS_SFT = {
 }
 
 export function accelerationIssue(req: Partial<typeof KREA_TURBO> & {
-  mode: string; steps?: number; cfg?: number; width?: number; height?: number
+  mode: string; prompt: string; steps?: number; cfg?: number; width?: number; height?: number
   batchCount?: number; loras?: readonly ReferenceLora[]
 }, vramGb: number): string {
   const krea = req.mode === 'krea2-txt2img'
@@ -139,11 +140,11 @@ export function accelerationIssue(req: Partial<typeof KREA_TURBO> & {
     !req[key] || (typeof req[key] === 'string' && loraName(req[key]) === stack[key]))
   const loras = req.loras ?? []
   if (krea) {
-    return match && (req.steps ?? 8) === 8 && (req.cfg ?? 1) === 1 && !loras.length
+    return match && (req.steps ?? 8) === 8 && (req.cfg ?? 1) === 1 && !loras.length && !/<lora:/i.test(req.prompt)
       ? '' : '8 GB 加速需要 Krea2 Turbo 推荐搭配（FP8、Wan 2.1），8 步、CFG 1，不附加 LoRA。'
   }
   return match && req.steps === 4 && req.cfg === 1 && loras.length === 1 &&
-    loraName(loras[0].file) === MOSS_FOUR_STEP && loras[0].strength === 1
+    isMossFourStep(loras[0].file) && loras[0].strength === 1
     ? '' : '8 GB 加速需要 MOSS SFT 标准搭配、4 步、CFG 1，且只启用强度 1 的 MOSS 四步 LoRA。'
 }
 

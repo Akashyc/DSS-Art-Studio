@@ -116,6 +116,10 @@ const guideText = `DSS 艺术工坊 · Art Studio（Windows x64 绿色便携版 
      * 若网络访问 GitHub / Hugging Face / Civitai 需要代理，先在页面顶部填入本机代理地址（如 http://127.0.0.1:7890）并点击「测试连通性」；
      * 可直接点击「一键下载」，或点击「官方下载页」手动下载后放到界面提示的 data/models/ 对应子目录，点「重新扫描」即可识别。
 
+   - 在「创作台 → 一键出图」写一句话，点「生成一张」。完成后可从作品库复现配方。手动创作保留独立草稿。
+   - 「手动创作」的 8 GB 单张文生图可选择加速。Krea2 Turbo 使用 8 步，构图可能变化。MOSS 先启用四步 LoRA，会用到更多系统内存。
+   - Krea2 参考图中，人设选「角色」，换人时另加「通用」原图。工坊会匹配身份编辑适配器，画风参考请单独使用。
+
 3. LoRA 中心与 Civitai 下载说明
    - 「LoRA 中心」支持本地 3:4 海报墙管理、拖拽 .safetensors 自动识别底模归位、以及 Civitai 精准底模在线浏览下载。
    - 若部分 Civitai 模型下载提示 HTTP 401，点页面右上角「配置 Civitai Key」按 3 步指引将 API Key 存入 Windows 凭据管理器（名称：DSS-Art-Studio-Civitai），无需重启即可生效。
@@ -123,7 +127,8 @@ const guideText = `DSS 艺术工坊 · Art Studio（Windows x64 绿色便携版 
 4. 独立原型的 Agent 连接（MCP）。Nexus 整合版沿用原宿主配置。
    - 打开网页顶部「Agent 连接」，可直接一键复制适配当前绿色版路径的 MCP 配置，接入 Codex / Cursor / Antigravity / DeepSeek Harness 等客户端。
    - MOSS 多图参考编辑会自动加载编辑适配器，强度为 1.0。缺少时请在「引擎与模型」安装。
-   - 双图复刻使用 MossInfer 2.4.0 完整包里的 moss-server.exe。选「通用」或「姿势」的原图用于编辑，选「角色」的人设图单独提取外观。任务结束后程序自动退出。
+   - 双图复刻默认使用 MossInfer 2.4.0 完整包里的 moss-server.exe。选「通用」或「姿势」的原图用于编辑，选「角色」的人设图单独提取外观。任务结束后程序自动退出。
+   - 指定 engine="krea2" 时可使用单张「角色」或一张「通用」原图配一张「角色」人设图。单张文生图可用 accelerate8Gb=true 申请 8 GB 加速。
    - 用人设图复刻另一张图片时，art_generate 传 intent="recreate"，refPaths 按原图、人设图的顺序，refRoles 填 ["通用","角色"]。只借原图动作用 ["姿势","角色"]。
    - 指定的外部图片在预检时也会导入本机 data/inputs。用 art_task_status 查看成品实际采用的图片和 LoRA。
 

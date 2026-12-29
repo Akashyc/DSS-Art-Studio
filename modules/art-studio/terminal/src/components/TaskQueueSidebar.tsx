@@ -79,7 +79,7 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
         <p className="card-sub" style={{ padding: '32px 0', textAlign: 'center' }}>
           {activeOnlyQueue
             ? '当前没有排队或运行中的任务。已完成的作品都保存在「作品库」。'
-            : '暂无任务。可以先点「仅参数预检」验证参数，或按 Ctrl+Enter 直接发起创作。'}
+            : '暂无任务。提交后可在这里查看进度和成品。'}
         </p>
       ) : (
         <div className="task-list">

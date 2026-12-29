@@ -105,11 +105,14 @@ Agent 沿用原有的 `art_generate`。先核对用户指定的全部图片，�
 | 服装、背景或其他多图组合 | 各自标明用途 | MOSS 参考编辑，固定 1.0 |
 
 - 只传用户明确指定的本机图片。工坊内的图直接复用。工坊外的图片需逐张标明用途，单张不超过 50 MB，通过本机服务导入 `data/inputs/`，原件不变。预检也会导入。正式生成可复用回执里的工坊路径，去掉 `dryRun`。HTTP 任务接口只接受工坊内参考图。
-- 另有指定画风或人物 LoRA 时，先查 `art_capabilities`，用本引擎下的文件名及强度填写 `loras`。自动挂载只覆盖当前用途需要的适配器，不猜额外画风。缺图、用途和控制图冲突、指定的 LoRA 不存在时，按提示补齐，保留原任务的全部图片。
-- 收到编号后用 `art_task_status` 查该任务。`materials` 将预检、提交参数和已入库版本分开。给用户回报各版本的原文件名、工坊路径、用途和实际 LoRA 强度。图像生成模型对角色、动作的还原度需看成图判断。
+- Krea2 和 MOSS 的 Agent 绘画默认开启自动搭配。明确画风先看提示词，未指定时依次看已导入的画风、通用或角色图。看图需要本地审图组件。没有匹配、缺少文件或用了专用加速搭配时，保留原参数并说明原因。不会自动下载模型。
+- 点名文件时从 `art_capabilities` 核对文件名和强度后传 `loras`。手选优先，空列表不加画风。传 `autoStyle: false` 可关闭自动搭配、补词和自动选优，原有编辑、身份或控制适配器仍按参考用途补齐。
+- 沿用满意作品用 `styleVersionId`，沿用网页配方从 `art_capabilities.styleRecipes` 选择 `recipeId`。两者只传一个，不能和手选混用。只复用生效的附加画风权重，不继承旧图、旧提示词、种子和专用适配器。隐藏或锁定相册中的作品不参与。
+- 默认一张。需要备选时传 `batchCount`，本地审图就绪会逐张推荐。角色参考会参与外貌、服装和构图评分，保留所有候选。需要额外修复时显式传 `aiReview: "repair"`。
+- 收到编号后用 `art_task_status` 查该任务。`materials` 将预检、提交参数和已入库版本分开。给用户回报各版本的原文件名、工坊路径、用途和实际 LoRA 强度。`stylePlan` 记录来源、原因和触发词。图像生成模型对角色、动作的还原度需看成图判断。
 - 工坊只能核对 Agent 交来的内容。若宿主没有传附件，也没留下用图要求，工坊无法发现附件。Agent 遇到不可读的附件应先说明缺哪张图。
 
-升级现有独立原型时，`pnpm run build` 同时更新网页、服务和 MCP。等队列空闲后重启工坊并刷新页面，让宿主重新加载原 MCP 进程。`art_generate` 应含 `accelerate8Gb`，`art_capabilities` 的 `drawingFeatures` 应同时列出 `kreaIdentity` 和 `accelerate8Gb`，无需新增连接。
+升级现有独立原型时，`pnpm run build` 同时更新网页、服务和 MCP。等队列空闲后重启工坊并刷新页面，让宿主重新加载原 MCP 进程。`art_generate` 应含 `autoStyle`、`styleVersionId`、`recipeId`，`art_capabilities` 的 `drawingFeatures` 应列出 `agentStyle`，无需新增连接。
 
 ## RealESRGAN Anime 6B 动漫 4× 超分
 

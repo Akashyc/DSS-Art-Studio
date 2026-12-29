@@ -108,6 +108,12 @@ export interface GenerationRequest {
   autoMemory?: boolean
   memoryTierGb?: number
   aiReview?: 'select' | 'repair'
+  stylePlan?: {
+    source: 'none' | 'prompt' | 'reference' | 'manual' | 'recipe' | 'version'
+    sourceId?: string
+    reason: string
+    triggerWords: string[]
+  }
   /** MOSS 参考图最大边长（512 / 768 / 1024，默认 1024） */
   referenceMaxEdge?: number
   frames?: number

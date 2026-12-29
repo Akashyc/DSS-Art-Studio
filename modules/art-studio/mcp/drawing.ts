@@ -6,7 +6,7 @@ import { isKreaControlLora, isMossEditLora, kreaIdentityPair, mossPortraitPair, 
 import { assertDataFile, validateGenerationRequest, type GenerationRequest } from '../rules/validator.js'
 import { checkPortraitFiles, resolveLoras } from '../execution/reference-inputs.js'
 
-export const DRAWING_GUIDE = '逐张核对用户指定的图片，按同一顺序传 refPaths 和 refRoles，不能只把图写进提示词。用人设图复刻原图时传 intent="recreate"，例如 [原图路径, 人设图路径] 对应 ["通用","角色"]，仅借动作时用 ["姿势","角色"]。可省略引擎和模式。双图复刻默认用 MOSS，明确指定 engine="krea2" 时使用一张通用原图和一张角色图。缺图或报错先补齐，禁止删图改用文生图。点名的 LoRA 从 art_capabilities 核对后传入。查询 art_task_status 后按成品回报实际参考图、用途和 LoRA 强度。'
+export const DRAWING_GUIDE = '逐张核对用户指定的图片，按同一顺序传 refPaths 和 refRoles，不能只把图写进提示词。用人设图复刻原图时传 intent="recreate"，例如 [原图路径, 人设图路径] 对应 ["通用","角色"]，仅借动作时用 ["姿势","角色"]。可省略引擎和模式。双图复刻默认用 MOSS，明确指定 engine="krea2" 时使用一张通用原图和一张角色图。缺图或报错先补齐，禁止删图改用文生图。Krea2 和 MOSS 默认按提示词或参考图加本地画风 LoRA 和触发词，不要默认传空列表。点名的 LoRA 从 art_capabilities 核对后传入。用户指定满意作品或配方时优先用 styleVersionId 或 recipeId。要求多张选优时传 batchCount。查询 art_task_status 后按成品回报实际参考图、用途、LoRA 强度和 stylePlan 中的选择依据。'
 
 export function planDrawing(args: Record<string, unknown>): GenerationRequest {
   const { intent, ...fields } = args

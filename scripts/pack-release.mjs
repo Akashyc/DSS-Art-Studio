@@ -135,6 +135,8 @@ const guideText = `DSS 艺术工坊 · Art Studio（Windows x64 绿色便携版 
 4. 独立原型的 Agent 连接（MCP）。Nexus 整合版沿用原宿主配置。
    - 打开网页顶部「Agent 连接」，可直接一键复制适配当前绿色版路径的 MCP 配置，接入 Codex / Cursor / Antigravity / DeepSeek Harness 等客户端。
    - 先用 art_capabilities 查看当前档位和缺件。art_generate 的 autoMemory 控制动态显存，aiReview 可填 select 或 repair。
+   - Krea2、MOSS 默认按提示词或授权图片搭配已安装的画风 LoRA。手选优先，autoStyle 传 false 可关闭。指定满意作品用 styleVersionId，配方用 recipeId。
+   - 需要选优时传 batchCount。本地审图就绪后，多张候选会自动评分并保留全部原稿。
    - MOSS 多图参考编辑会自动加载编辑适配器，强度为 1.0。缺少时请在「引擎与模型」安装。
    - 双图复刻默认使用 MossInfer 2.4.0 完整包里的 moss-server.exe。选「通用」或「姿势」的原图用于编辑，选「角色」的人设图单独提取外观。任务结束后程序自动退出。
    - 指定 engine="krea2" 时可使用单张「角色」或一张「通用」原图配一张「角色」人设图。单张文生图可用 accelerate8Gb=true 申请 8 GB 加速。

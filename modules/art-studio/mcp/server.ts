@@ -8,7 +8,9 @@ import type { getFullAssetInventory } from '../execution/assets.js'
 import type { StudioTask } from '../execution/queue.js'
 import { artworkReferences } from '../execution/versions.js'
 import { KREA_NVFP4, kreaIdentityEdit, REF_ROLES, TASK_MODES } from '../rules/media-modes.js'
-import { DRAWING_GUIDE, importReferences, planDrawing } from './drawing.js'
+import { DRAWING_GUIDE, importReferences } from './drawing.js'
+import { applyAgentStyle, planAgentDrawing } from './style.js'
+import { listStyleRecipes } from './style-source.js'
 
 const BASE_URL = process.env.DSS_ART_STUDIO_URL || `http://${SERVER_HOST}:${SERVER_PORT}`
 
@@ -53,7 +55,10 @@ const TOOLS = [
         steps: { type: 'number', description: '采样步数' },
         cfg: { type: 'number', description: '提示词引导强度' },
         denoise: { type: 'number', description: '图生图或局部重绘的重绘幅度' },
-        batchCount: { type: 'integer', minimum: 1, maximum: 8 },
+        batchCount: { type: 'integer', minimum: 1, maximum: 8, description: '默认一张。要求多图选优时传候选数量，自动搭配且本地审图已就绪时会逐张对照推荐。' },
+        autoStyle: { type: 'boolean', description: '默认按提示词或已授权参考图选择本地画风 LoRA 并补触发词。传 false 保留原搭配，不自动审图。' },
+        recipeId: { type: 'string', description: '沿用用户指定的配方画风，ID 从 art_capabilities.styleRecipes 获取。' },
+        styleVersionId: { type: 'string', description: '只复用用户指定的满意作品的画风 LoRA 和强度，不带入旧提示词、旧图或种子。不能与 recipeId 或手选混用。' },
         autoMemory: { type: 'boolean', description: 'Krea2 / MOSS 文生图按每次执行前的余量选择显存策略，保留所选模型和画幅。不能与手动 8 GB 加速同时使用。' },
         aiReview: { type: 'string', enum: ['select', 'repair'], description: '可选本地 AI 审图。select 逐张评分并推荐，repair 最多额外修复一张并复审。保留所有原稿。需先检查 art_capabilities 返回的 review.ready。' },
         accelerate8Gb: { type: 'boolean', description: '可选 8 GB 单张文生图加速，最多 1024² 像素。Krea2 Turbo INT8 搭配 8 步 CFG 1 无 LoRA，或 MOSS SFT 4 步 CFG 1 仅配四步 LoRA 强度 1。MOSS 需更多系统内存，Krea2 构图可能改变。' },
@@ -67,7 +72,7 @@ const TOOLS = [
         mmprojFile: { type: 'string', description: 'Krea2 视觉投影文件名（可选）' },
         loras: {
           type: 'array',
-          description: '点名的额外 LoRA 传文件名及强度。必需适配器自动补齐，无需手填。不得把 LoRA 名称写在提示词里代替挂载。',
+          description: '手选 LoRA 优先，传文件名及强度。空列表不自动加画风。必需适配器自动补齐，无需手填。不得把 LoRA 名称写在提示词里代替挂载。',
           items: {
             type: 'object',
             required: ['file', 'strength'],
@@ -148,13 +153,13 @@ function taskReport(task: StudioTask) {
   const materials = versions.length ? {
     phase: '已入库',
     versions: versions.map((v) => ({
-      id: v.id, mode: v.mode, references: v.references, sourceNames: v.params.refSourceNames, loras: v.params.loras,
+      id: v.id, mode: v.mode, references: v.references, sourceNames: v.params.refSourceNames, loras: v.params.loras, stylePlan: v.params.stylePlan,
       accelerate8Gb: v.params.accelerate8Gb, diffusionFile: v.params.diffusionFile, textEncoderFile: v.params.textEncoderFile,
       hardwareProfileId: v.hardwareProfileId, memoryDecision: v.memoryDecision, review: v.review
     }))
   } : {
     phase: task.request.dryRun ? '预检参数，未生成' : '提交参数，尚无成品',
-    mode: task.request.mode, references: artworkReferences(task.request), loras: task.request.loras || [],
+    mode: task.request.mode, references: artworkReferences(task.request), loras: task.request.loras || [], stylePlan: task.request.stylePlan,
     sourceNames: task.request.refSourceNames, accelerate8Gb: task.request.accelerate8Gb
   }
   return { materials, ...task }
@@ -177,14 +182,15 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
         ]))
       ]))
     }
-    return { guide: DRAWING_GUIDE, drawingFeatures: inventory.drawingFeatures, assets, review: inventory.review, hardware: hw, resources: res }
+    return { guide: DRAWING_GUIDE, styleRecipes: listStyleRecipes(), drawingFeatures: inventory.drawingFeatures, assets, review: inventory.review, hardware: hw, resources: res }
   }
   if (name === 'art_generate') {
     const fields = TOOLS.find((tool) => tool.name === name)!.inputSchema.properties
     const unknown = Object.keys(args).filter((key) => !Object.hasOwn(fields, key))
     if (unknown.length) throw new Error('工坊无法使用这些参数：' + unknown.join('、') + '。参考图请用 refPaths 和 refRoles，LoRA 请用 loras。')
-    const plan = planDrawing(args)
+    const { plan, options } = planAgentDrawing(args)
     const required = {
+      agentStyle: plan.aiReview && plan.refRoles?.includes('角色') && '角色对照审图',
       kreaIdentity: kreaIdentityEdit(plan) && 'Krea2 身份编辑', accelerate8Gb: plan.accelerate8Gb && '8 GB 加速',
       autoMemory: plan.autoMemory && '动态显存', aiReview: plan.aiReview && 'AI 审图',
       nvfp4: plan.diffusionFile?.toLowerCase() === KREA_NVFP4 && 'NVFP4'
@@ -194,7 +200,7 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
       const missing = Object.entries(required).filter(([id, label]) => label && !health.drawingFeatures?.[id])
       if (missing.length) throw new Error('当前服务尚未加载 ' + missing.map(([, label]) => label).join('、') + '，请重启工坊服务。')
     }
-    const request = await importReferences(plan, BASE_URL)
+    const request = await applyAgentStyle(await importReferences(plan, BASE_URL), options)
     const task = await callStudio('/api/tasks', 'POST', request) as StudioTask
     return taskReport(task)
   }

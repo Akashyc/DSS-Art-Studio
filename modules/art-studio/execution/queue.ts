@@ -14,7 +14,7 @@ import { telaAdapter } from './engines/tela.js'
 import type { EngineAdapter, EngineDoctorResult, EngineRunContext } from './engines/types.js'
 import { residentManager } from './resident.js'
 import { prepareInputs } from './reference-inputs.js'
-import { assessImage, requireReview } from './review.js'
+import { assessImage, compareCharacter, requireReview } from './review.js'
 import { planMemory, sampleSystemResources, withMemoryTier, type MemoryDecision } from './resources.js'
 import { trainingManager } from './trainer.js'
 import { allocateVersionDir, artworkParams, getActiveOutputRoot, getArtworkVersion, saveArtworkMeta, type ArtworkVersion } from './versions.js'
@@ -484,6 +484,7 @@ export class SingleGpuQueue extends EventEmitter {
         const close = await this.assess(file, task.request.prompt, signal, true)
         if (close.repair || close.score < result.score) result = close
       }
+      result = await compareCharacter(file, task.request, result, signal)
       signal.throwIfAborted()
       this.checkedSource(task, version)
       version.review = { ...result, index: i + 1, count, selected: false,

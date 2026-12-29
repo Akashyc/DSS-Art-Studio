@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { api } from '../api'
 import type { ArtworkVersion, EngineId, GalleryAlbum } from '../types'
 import { exportComparisonCollage } from '../utils/collage'
@@ -90,6 +91,8 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
 
   // 浮层与弹窗状态
   const [openMenuId, setOpenMenuId] = useState<string | null>(null)
+  const menuButton = useRef<HTMLButtonElement>(null)
+  const menuPanel = useRef<HTMLDivElement>(null)
   const [albumPickerTargets, setAlbumPickerTargets] = useState<string[] | null>(null)
   const [albumModalMode, setAlbumModalMode] = useState<'create' | 'edit' | null>(null)
   const [editingAlbum, setEditingAlbum] = useState<GalleryAlbum | null>(null)
@@ -159,11 +162,42 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
-  useEffect(() => {
-    const closeMenu = () => setOpenMenuId(null)
-    if (!openMenuId) return
-    window.addEventListener('click', closeMenu)
-    return () => window.removeEventListener('click', closeMenu)
+  useLayoutEffect(() => {
+    const button = menuButton.current
+    const menu = menuPanel.current
+    if (!button || !menu) return
+
+    // 上下都放不下时，移到按钮侧面，尽量展示全部操作。
+    const rect = button.getBoundingClientRect()
+    const { clientWidth, clientHeight } = document.documentElement
+    const { offsetWidth: width, offsetHeight: height } = menu
+    const inset = 8
+    const gap = 6
+    let x = rect.right - width
+    let y = rect.bottom + gap
+    if (y + height > clientHeight - inset) {
+      y = rect.top - gap - height
+      if (y < inset) {
+        x = rect.left >= width + inset + gap ? rect.left - gap - width : rect.right + gap
+        y = rect.top - height / 2
+      }
+    }
+    menu.style.left = Math.max(inset, Math.min(x, clientWidth - width - inset)) + 'px'
+    menu.style.top = Math.max(inset, Math.min(y, clientHeight - height - inset)) + 'px'
+    if (button.matches(':focus-visible')) menu.querySelector('button')?.focus({ preventScroll: true })
+
+    const close = () => setOpenMenuId(null)
+    const dismissOutside = (event: MouseEvent) => {
+      if (event.target instanceof Node && !menu.contains(event.target) && !button.contains(event.target)) close()
+    }
+    window.addEventListener('click', dismissOutside, true)
+    window.addEventListener('scroll', close)
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('click', dismissOutside, true)
+      window.removeEventListener('scroll', close)
+      window.removeEventListener('resize', close)
+    }
   }, [openMenuId])
 
   useEffect(() => {
@@ -173,6 +207,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
         setDirModalOpen(false)
         setAlbumModalMode(null)
         setAlbumPickerTargets(null)
+        menuButton.current?.focus({ preventScroll: true })
         setOpenMenuId(null)
       }
     }
@@ -1033,6 +1068,9 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                             type="button"
                             className="tile-icon-btn"
                             title="更多操作"
+                            aria-label="更多操作"
+                            aria-expanded={isMenuOpen}
+                            ref={isMenuOpen ? menuButton : null}
                             onClick={(e) => {
                               e.stopPropagation()
                               setOpenMenuId((cur) => (cur === item.id ? null : item.id))
@@ -1070,8 +1108,8 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                     {item.memoryDecision && <p className="card-sub">动态显存 · {item.memoryDecision.reason}</p>}
                     {item.review && <ReviewSummary review={item.review} />}
                     {/* 更多操作下拉菜单 */}
-                    {isMenuOpen && (
-                      <div className="tile-popover" onClick={(e) => e.stopPropagation()}>
+                    {isMenuOpen && createPortal(
+                      <div className="tile-popover" ref={menuPanel}>
                         <button
                           type="button"
                           className="tile-popover-item"
@@ -1196,7 +1234,8 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                         >
                           <span>🗑️ 永久删除作品</span>
                         </button>
-                      </div>
+                      </div>,
+                      document.body
                     )}
                   </div>
                 )

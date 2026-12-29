@@ -1200,7 +1200,6 @@ a:hover {
 
 .masonry-tile {
   position: relative;
-  border-radius: 16px;
   background: var(--bg-card);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-sm);
@@ -1218,13 +1217,8 @@ a:hover {
   box-shadow: 0 0 0 2px var(--accent), 0 12px 26px rgba(99, 102, 241, 0.2);
 }
 
-.masonry-tile.menu-open {
-  z-index: 20;
-}
-
 .masonry-tile-media {
   position: relative;
-  border-radius: inherit;
   overflow: hidden;
   width: 100%;
   background: rgba(15, 23, 42, 0.08);
@@ -1268,6 +1262,7 @@ a:hover {
 }
 
 .masonry-tile:hover .masonry-overlay-top,
+.masonry-tile:focus-within .masonry-overlay-top,
 .masonry-tile.selected .masonry-overlay-top,
 .masonry-tile.menu-open .masonry-overlay-top {
   opacity: 1;
@@ -1302,6 +1297,18 @@ a:hover {
   background: var(--accent-grad);
   border-color: transparent;
   color: #ffffff;
+}
+
+@media (max-width: 390px) {
+  .masonry-overlay-top {
+    padding: 4px;
+  }
+
+  .tile-icon-btn {
+    width: 8vw;
+    height: 8vw;
+    padding: 0;
+  }
 }
 
 .masonry-overlay-bottom {
@@ -1381,21 +1388,24 @@ a:hover {
 }
 
 .tile-popover {
-  position: absolute;
-  top: 46px;
-  right: 10px;
-  min-width: 172px;
-  max-height: min(58vh, calc(100% - 54px));
+  position: fixed;
+  width: min(172px, 100% - 16px);
+  max-height: calc(100% - 16px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   border-radius: 12px;
-  background: var(--bg-card);
+  background: var(--bg);
   border: 1px solid var(--border-strong);
   box-shadow: 0 14px 36px rgba(15, 23, 42, 0.26);
   display: flex;
   flex-direction: column;
   gap: 2px;
-  z-index: 20;
+  z-index: 40;
+}
+
+.tile-popover > * {
+  flex-shrink: 0;
 }
 
 .tile-popover-item {

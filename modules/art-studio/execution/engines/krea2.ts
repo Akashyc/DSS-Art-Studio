@@ -16,6 +16,11 @@ const execFileAsync = promisify(execFile)
 // 常驻、单次推理和降档共用同一组参数。FP8 底模在 8 GB 档沿用 K16 实测预算。
 function kreaMemoryArgs(request: EngineRunContext['request'], profile: EngineRunContext['profile']) {
   const file = request.diffusionFile?.toLowerCase() || ''
+  if (request.characterId && request.mode === 'krea2-ref' && profile.vramGb === 8 &&
+      file === KREA_TURBO.diffusionFile && request.width === 832 && request.height === 1248) {
+    return ['--mmap', '--backend', 'te=cpu,vae=cpu', '--max-vram', '4.25', '--max-ram', '8',
+      '--segmented-compute', 'on', '--vae-tiling', '--threads', '6']
+  }
   const nvfp4 = file === KREA_NVFP4
   const lowFp8 = profile.vramGb === 8 && path.basename(file) === getCatalogEntry('krea2-turbo-fp8')!.files[0].filename
   const fixed = nvfp4 || lowFp8 || request.accelerate8Gb

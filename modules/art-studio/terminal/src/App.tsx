@@ -1,3 +1,4 @@
+import { artworkLabel } from '../../rules/media-modes'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from './api'
 import { AgentMcpPanel } from './components/AgentMcpPanel'
@@ -390,7 +391,7 @@ export const App: React.FC = () => {
           if (!item) return
           setLightboxImage({
             url: `/files/outputs/${item.relativePath}`,
-            title: `${item.engine.toUpperCase()} · ${item.mode} · ${item.id}`,
+            title: `${artworkLabel(item, true)} · ${item.id}`,
             prompt: item.prompt,
             downloadName: item.filename
           })

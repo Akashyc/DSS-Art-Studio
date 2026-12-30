@@ -1,6 +1,6 @@
 import React from 'react'
 import { api } from '../api'
-import { mediaTitle } from '../../../rules/media-modes'
+import { artworkLabel, mediaTitle } from '../../../rules/media-modes'
 import type { StudioTask } from '../types'
 import type { LightboxImage } from './ImageLightbox'
 import { ReviewSummary } from './DrawingOptions'
@@ -120,7 +120,10 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
                 <div className="task-head">
                   <div className="task-title-wrap">
                     <div className="task-title">
-                      {mediaTitle(t.request.mode, t.request.controlType) || (t.request.refinePrompt ? 'Krea2 → MOSS 精修' : `${t.request.engine.toUpperCase()} · ${t.request.mode}`)} {t.request.dryRun ? '(预检)' : ''}
+                      {t.request.cutout
+                        ? (t.request.characterName || '立绘') + ' · ' + (t.request.mode === 'krea2-cutout' ? '透明去背' : t.request.engine.toUpperCase() + ' 重绘与去背')
+                        : mediaTitle(t.request.mode, t.request.controlType) || (t.request.refinePrompt ? 'Krea2 → MOSS 精修' : t.request.engine.toUpperCase() + ' · ' + t.request.mode)}
+                      {t.request.dryRun ? ' (预检)' : ''}
                       {t.request.accelerate8Gb === true && ' · 8 GB 加速'}
                     </div>
                     <div className="task-prompt" title={t.request.prompt}>
@@ -140,7 +143,7 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
                           onToast(String(error))
                         }
                       }}>
-                        重试{{ generate: '生成', refine: '精修', review: '审图', verify: '核验', save: '入库' }[t.step]}
+                        重试{{ generate: t.request.mode === 'krea2-cutout' ? '去背' : '生成', cutout: '去背', refine: '精修', review: '审图', verify: '核验', save: '入库' }[t.step]}
                       </button>
                     )}
                     {(t.status === 'queued' || t.status === 'running') && (
@@ -199,7 +202,7 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
                         onClick={() =>
                           onPreviewImage({
                             url: `/files/outputs/${t.version!.relativePath}`,
-                            title: `${t.version!.engine.toUpperCase()} · ${t.version!.id}`,
+                            title: `${artworkLabel(t.version!)} · ${t.version!.id}`,
                             prompt: t.version!.prompt,
                             downloadName: t.version!.filename
                           })
@@ -220,7 +223,7 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
                             onClick={() =>
                               onPreviewImage({
                                 url: `/files/outputs/${ev.relativePath}`,
-                                title: `${ev.engine.toUpperCase()} · ${ev.id}` + (ev.review ? '' : `（第 ${i + 2} 张）`),
+                                title: `${ev.engine.toUpperCase()} · ${ev.id}` + (ev.review ? '' : t.version?.portrait ? '（原稿）' : `（第 ${i + 2} 张）`),
                                 prompt: ev.prompt,
                                 downloadName: ev.filename
                               })

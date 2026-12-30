@@ -1,3 +1,4 @@
+import { artworkLabel } from '../../../rules/media-modes'
 import type { ArtworkVersion } from '../types'
 
 function loadImage(url: string): Promise<HTMLImageElement> {
@@ -68,7 +69,7 @@ export async function exportComparisonCollage(items: ArtworkVersion[]): Promise<
     ctx.fillRect(x, y + cellH, cellW, footerH)
     ctx.fillStyle = '#f1f5ff'
     ctx.font = 'bold 22px "Segoe UI", "Microsoft YaHei UI", sans-serif'
-    const label = `${item.engine.toUpperCase()} · ${item.mode} · ${(item.durationMs / 1000).toFixed(1)}s`
+    const label = `${artworkLabel(item, true)} · ${(item.durationMs / 1000).toFixed(1)}s`
     ctx.fillText(label, x + 18, y + cellH + 30)
 
     ctx.fillStyle = '#9aa7c7'

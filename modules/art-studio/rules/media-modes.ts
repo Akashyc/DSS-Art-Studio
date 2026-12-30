@@ -1,5 +1,5 @@
 export const TASK_MODES = [
-  'krea2-txt2img', 'krea2-ref', 'krea2-control', 'krea2-upscale',
+  'krea2-txt2img', 'krea2-ref', 'krea2-control', 'krea2-upscale', 'krea2-cutout',
   'moss-txt2img', 'moss-img2img', 'moss-inpaint', 'moss-ref-edit',
   'tela-image', 'tela-video', 'tela-video-edit', 'tela-interpolate', 'tela-dub', 'tela-seedvr2', 'tela-upscale'
 ] as const
@@ -204,7 +204,23 @@ export function controlConflict(control: ControlType | '', role?: ReferenceRole)
   return '首图会转成控制图，无法同时保留该图的' + role + '。请将控制图放在首位、人设图放第二位，或切回「使用原图」。'
 }
 
+export const CUTOUT_METHODS = ['auto', 'anime', 'matting', 'dual'] as const
+export type CutoutMethod = typeof CUTOUT_METHODS[number]
+export interface PortraitRequest {
+  operation: 'generate' | 'extract'
+  method?: CutoutMethod
+  characterId?: string
+  updatedAt?: string
+  prompt?: string
+  seed?: number
+  canvasPath?: string
+  sourceVersionId?: string
+  maskPath?: string
+  dryRun?: boolean
+}
+
 export const MEDIA_TOOLS = {
+  'krea2-cutout': { title: '透明立绘', asset: '', scale: 1, hint: '本机提取透明 PNG 和蒙版，保留原图。' },
   'krea2-upscale': { title: 'RealESRGAN Anime 6B · 4×', asset: 'realesrgan-anime-6b', scale: 4,
     hint: '适合立绘、插画和线稿。按原图宽高各放大 4 倍，另存为 PNG。' },
   'krea2-control': { title: '提取控制图', asset: '', scale: 1,
@@ -221,6 +237,11 @@ export const MEDIA_TOOLS = {
 
 export function isMediaTool(mode: TaskMode): mode is keyof typeof MEDIA_TOOLS {
   return Object.hasOwn(MEDIA_TOOLS, mode)
+}
+
+export function artworkLabel(item: { mode: TaskMode; engine: string }, includeMode = false) {
+  if (item.mode === 'krea2-cutout') return MEDIA_TOOLS[item.mode].title
+  return item.engine.toUpperCase() + (includeMode ? ' · ' + item.mode : '')
 }
 
 export function mediaTitle(mode: TaskMode, control?: unknown) {

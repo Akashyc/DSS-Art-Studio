@@ -2,6 +2,7 @@ import type {
   AlbumsListResponse,
   ArtworkVersion,
   AssetInventoryResponse,
+  CharacterProfile, PortraitRequest,
   DownloadState,
   EngineDoctorResult,
   EngineId,
@@ -92,6 +93,23 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ dataUrl, kind })
     }),
+  listCharacters: () => requestJson<CharacterProfile[]>('/api/characters'),
+  saveCharacter: (body: Omit<CharacterProfile, 'id' | 'updatedAt'> & { id?: string; updatedAt?: string }) =>
+    requestJson<CharacterProfile>('/api/characters', { method: 'POST', body: JSON.stringify(body) }),
+  deleteCharacter: (id: string) => requestJson('/api/characters/' + encodeURIComponent(id), { method: 'DELETE' }),
+  characterImage: (path: string) => {
+    const parts = path.replaceAll('\\', '/').split(/\/data\/inputs\//i)
+    return '/files/inputs/' + parts.at(-1)!.split('/').map(encodeURIComponent).join('/')
+  },
+  uploadCharacterImage: async (file: File) => {
+    const { fullPath } = await requestJson<{ fullPath: string }>('/api/inputs/upload-file?filename=' + encodeURIComponent(file.name), {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file
+    })
+    return { path: fullPath }
+  },
+  portraitStatus: () => requestJson<{ runtime: boolean; anime: boolean; matting: boolean }>('/api/portraits/status'),
+  submitPortrait: (body: PortraitRequest) =>
+    requestJson<StudioTask>('/api/portraits', { method: 'POST', body: JSON.stringify(body) }),
   listTasks: () => requestJson<StudioTask[]>('/api/tasks'),
   getTask: (id: string) => requestJson<StudioTask>('/api/tasks/' + encodeURIComponent(id)),
   retryTask: (id: string) => requestJson<StudioTask>('/api/tasks/' + encodeURIComponent(id) + '/retry', { method: 'POST' }),

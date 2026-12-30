@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { ENGINE_DIRS, MODEL_DIRS, type EngineId } from '../config.js'
+import { ENGINE_DIRS, MODEL_DIRS, MODELS_ROOT, type EngineId } from '../config.js'
 import { CONTROL_LABELS, KREA_CONTROL_FILES, KREA_IDENTITY, KREA_NVFP4, KREA_NVFP4_SOURCE, KREA_STYLE, KREA_TURBO, MOSS_EDIT_LORA, MOSS_FOUR_STEP, MOSS_SFT, type ControlType } from './media-modes.js'
 import { H3_INT4, TELA_ASSETS } from './tela-catalog.js'
 
@@ -98,6 +98,29 @@ export const CONTROL_LORAS = {
   depth: { file: KREA_CONTROL_FILES.depth, strength: 0.8, repo: 'cicalooo/krea2_unidepth_depth',
     size: 914160256, sha256: '7417770ae0f398a6771485b500ccad2d394340624f113cce56c7f4aa5a095948' }
 }
+
+export const PORTRAIT_MODEL_DIR = path.join(MODELS_ROOT, 'portrait')
+export const PORTRAIT_ASSETS: CatalogEntry[] = [
+  {
+    id: 'portrait-anime', engine: 'krea2', kind: 'processor', name: 'Anime Segmentation · 动漫去背',
+    version: 'ISNet IS', license: 'Apache-2.0', licenseUrl: 'https://huggingface.co/skytnt/anime-seg',
+    description: '提取动漫角色的前景与透明蒙版。', vramHint: '本地 CPU · 需安装媒体工具', recommended: false,
+    files: [mediaFile('portrait-anime', 'skytnt/anime-seg', 'isnetis.onnx', PORTRAIT_MODEL_DIR,
+      176069933, 'f15622d853e8260172812b657053460e20806f04b9e05147d49af7bed31a6e99')]
+  },
+  {
+    id: 'portrait-matting', engine: 'krea2', kind: 'processor', name: 'BiRefNet Matting · 精细去背',
+    version: 'epoch 100', license: 'MIT', licenseUrl: 'https://huggingface.co/ZhengPeng7/BiRefNet-matting',
+    description: '细化发丝等半透明边缘。', vramHint: '本地 CPU · 需安装媒体工具', recommended: false,
+    files: [{
+      id: 'portrait-matting', filename: 'birefnet.onnx', targetDir: PORTRAIT_MODEL_DIR,
+      url: 'https://github.com/ZhengPeng7/BiRefNet/releases/download/v1/BiRefNet-matting-epoch_100.onnx',
+      guideUrl: 'https://github.com/ZhengPeng7/BiRefNet/releases/tag/v1',
+      expectedSize: 972667742, sha256: '6065d27c615ea27308f5b88598dd8db116eb07436c7a323ca40d13b2866c309e',
+      note: '手动下载后请将 BiRefNet-matting-epoch_100.onnx 改名为 birefnet.onnx。'
+    }]
+  }
+]
 
 export const MEDIA_ASSETS: CatalogEntry[] = [
   ...(Object.keys(CONTROL_LABELS) as ControlType[]).map((type): CatalogEntry => {
@@ -625,7 +648,8 @@ export const ASSET_CATALOG: CatalogEntry[] = [
       }
     ]
   },
-  ...MEDIA_ASSETS
+  ...MEDIA_ASSETS,
+  ...PORTRAIT_ASSETS
 ]
 
 export const RECOMMENDED_PRESETS: RecommendedPreset[] = [

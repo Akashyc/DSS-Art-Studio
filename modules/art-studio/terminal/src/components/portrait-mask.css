@@ -1,0 +1,100 @@
+.portrait-mask {
+  margin: auto;
+  padding: 16px;
+  width: min(1120px, 96vw);
+  height: min(900px, 94dvh);
+  max-height: 94dvh;
+  color: var(--text);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.portrait-mask[open] {
+  display: grid;
+  grid-template-rows: auto auto minmax(180px, 1fr) auto;
+  gap: 12px;
+  overflow: auto;
+}
+
+.portrait-mask::backdrop {
+  background: rgba(5, 7, 13, 0.68);
+}
+
+.portrait-mask :is(header, footer, .portrait-mask-tools, label, .portrait-mask-notice) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.portrait-mask :is(header, footer, .portrait-mask-tools) > :last-child {
+  margin-left: auto;
+}
+
+.portrait-mask input[type='range'] {
+  width: clamp(95px, 13vw, 160px);
+  accent-color: var(--accent);
+}
+
+.portrait-mask output {
+  min-width: 48px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.portrait-mask-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: repeating-conic-gradient(#c6cbd2 0 25%, #eef0f3 0 50%) 0 / 24px 24px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.portrait-mask-stage[data-bg='深色'] { background: #16181d; }
+.portrait-mask-stage[data-bg='浅色'] { background: #fff; }
+
+.portrait-mask-stage canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.portrait-mask-stage canvas[data-pan='true'] { cursor: grab; }
+.portrait-mask-stage canvas[data-pan='true']:active { cursor: grabbing; }
+
+.portrait-mask-ring {
+  display: none;
+  position: absolute;
+  left: -2000px;
+  top: -2000px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1px solid white;
+  box-shadow: 0 0 0 1px #000b;
+  pointer-events: none;
+}
+
+.portrait-mask-stage canvas[data-pan='false']:hover + .portrait-mask-ring {
+  display: block;
+}
+
+.portrait-mask-notice {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--bg-card);
+}
+
+.portrait-mask [role='alert'] {
+  flex: 1 1 220px;
+  overflow-wrap: anywhere;
+  color: var(--err);
+}

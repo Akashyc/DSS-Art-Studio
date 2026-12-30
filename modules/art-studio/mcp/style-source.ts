@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { DATA_ROOT, SETTINGS_ROOT } from '../config.js'
+import { assertPublicArtwork } from '../execution/albums.js'
 import { listRecipes, type StudioRecipe } from '../execution/recipes.js'
 import { getActiveOutputRoot, getArtworkVersion } from '../execution/versions.js'
 import { CURATED_ONLINE_LORAS, FRIENDLY_LORA_META } from '../rules/catalog.js'
@@ -75,24 +75,6 @@ export function listStyleRecipes(): StyleRecipe[] {
   return result
 }
 
-// 相册界面允许损坏的索引回退为空列表。Agent 无解锁权限，不能把读失败当作公开。
-function assertPublic(id: string) {
-  let restricted: boolean
-  try {
-    const file = assertInsideRoot(path.join(SETTINGS_ROOT, 'albums.json'), DATA_ROOT)
-    if (!fs.lstatSync(file, { throwIfNoEntry: false })) return
-    const albums = JSON.parse(fs.readFileSync(file, 'utf8'))
-    if (!Array.isArray(albums) || albums.some(a => typeof a?.id !== 'string' || !a.id.trim() ||
-      typeof a.name !== 'string' || !Array.isArray(a.artworkIds) ||
-      a.artworkIds.some((key: unknown) => typeof key !== 'string' || !key || key !== key.trim()) ||
-      typeof a.hidden !== 'boolean' || typeof a.locked !== 'boolean')) throw new Error()
-    restricted = albums.some(a => (a.hidden || a.locked) && a.artworkIds.includes(id))
-  } catch {
-    throw new Error('无法确认相册权限，请先核对相册记录。')
-  }
-  if (restricted) throw new Error('不能复用隐藏或锁定相册中的作品。')
-}
-
 export function readStyleSource(recipeId: unknown, styleVersionId: unknown): StyleSource | undefined {
   if (recipeId === undefined && styleVersionId === undefined) return
   if (recipeId !== undefined && styleVersionId !== undefined) throw new Error('请只指定一个配方 ID 或作品版本 ID。')
@@ -105,7 +87,7 @@ export function readStyleSource(recipeId: unknown, styleVersionId: unknown): Sty
   }
   const id = styleVersionId
   if (typeof id !== 'string' || !/^[\w-]+$/.test(id)) throw new Error('请提供有效的作品版本 ID。')
-  assertPublic(id)
+  assertPublicArtwork(id)
   const root = getActiveOutputRoot()
   const dir = assertInsideRoot(path.join(root, id), root)
   assertInsideRoot(path.join(dir, 'meta.json'), root)

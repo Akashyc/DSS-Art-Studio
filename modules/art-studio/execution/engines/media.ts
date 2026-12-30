@@ -129,20 +129,34 @@ export async function checkVideo(ctx: EngineRunContext, output: string) {
   return video
 }
 
-export async function runMediaTool(ctx: EngineRunContext, args: string[]): Promise<string> {
+type MediaScript = 'run.py' | 'portrait.py'
+
+export function mediaToolFiles(file: MediaScript) {
+  if (file !== 'run.py' && file !== 'portrait.py') throw new Error('不支持的媒体工具。')
   const python = assertInsideRoot(path.join(RUNTIME_ROOT, 'media-tools/Scripts/python.exe'), RUNTIME_ROOT)
-  const script = path.join(PROJECT_ROOT, 'scripts/media-tools/run.py')
-  if (!fs.existsSync(python) || !fs.existsSync(script)) {
-    throw new Error('请先运行 scripts/install-media-tools.ps1，安装工坊独立媒体工具。')
+  const script = assertInsideRoot(path.join(PROJECT_ROOT, 'scripts/media-tools', file), PROJECT_ROOT)
+  for (const target of [python, script]) {
+    const stat = fs.statSync(target, { throwIfNoEntry: false })
+    if (!stat?.isFile() || !stat.size) return undefined
   }
+  return { python, script }
+}
+
+export async function runMediaTool(
+  ctx: Pick<EngineRunContext, 'signal' | 'tempDir'> & Partial<Pick<EngineRunContext, 'onLog'>>,
+  args: string[], file: MediaScript = 'run.py'
+): Promise<string> {
   ctx.signal.throwIfAborted()
+  const files = mediaToolFiles(file)
+  if (!files) throw new Error('请先运行 scripts/install-media-tools.ps1，安装工坊独立媒体工具。')
+  const { python, script } = files
   fs.mkdirSync(ctx.tempDir, { recursive: true })
   const child = exec(python, ['-I', '-B', '-X', 'utf8', '-u', script, ...args], {
     cwd: ctx.tempDir, signal: ctx.signal, windowsHide: true,
     env: { ...process.env, HF_HUB_OFFLINE: '1', CUDA_VISIBLE_DEVICES: '', TMP: ctx.tempDir, TEMP: ctx.tempDir }
   })
   child.child.stderr?.on('data', (data) => {
-    for (const line of String(data).split(/\r?\n/)) if (line.trim()) ctx.onLog(line.trim())
+    for (const line of String(data).split(/\r?\n/)) if (line.trim()) ctx.onLog?.(line.trim())
   })
   try {
     const { stdout } = await child

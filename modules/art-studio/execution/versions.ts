@@ -50,6 +50,7 @@ export function ensureArtworkThumb(version: ArtworkVersion): Promise<string | nu
 }
 
 export interface ArtworkVersion {
+  portrait?: import('./portrait.js').PortraitInfo
   hardwareProfileId?: string
   ramTierGb?: number | null
   ramGb?: number
@@ -83,7 +84,7 @@ export function artworkReferences(params: GenerationRequest) {
     if (file) references.push({ role, path: file })
   }
   reference('底图', params.canvasPath)
-  reference(params.maskRegions?.find((r) => r.maskPath === params.maskPath)?.name || '重绘区', params.maskPath)
+  reference(params.mode === 'krea2-cutout' ? '透明蒙版' : params.maskRegions?.find((r) => r.maskPath === params.maskPath)?.name || '重绘区', params.maskPath)
   reference('首帧', params.firstFramePath)
   reference('尾帧', params.lastFramePath)
   reference('原片', params.videoInputPath)
@@ -113,7 +114,7 @@ export function artworkParams(request: GenerationRequest, result: EngineRunResul
   params.seed = seed && seed > 0 && (!index || request.engine === 'krea2') ? seed + index : undefined
   const deterministic = isMediaTool(request.mode) && request.mode !== 'tela-seedvr2'
   const replay: ArtworkVersion['replay'] = models.length && (deterministic || params.seed) ? 'resolved' : 'settings-only'
-  return { params, references, models, replay, output: result.imageSize }
+  return { params, references, models, replay, output: result.imageSize, portrait: result.portrait }
 }
 
 export function getActiveOutputRoot(): string {

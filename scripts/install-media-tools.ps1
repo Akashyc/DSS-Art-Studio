@@ -1,5 +1,6 @@
 # Keep both Python and packages inside the studio.
-param([switch]$Nvfp4Only)
+param([switch]$Nvfp4Only, [switch]$PortraitOnly)
+if ($Nvfp4Only -and $PortraitOnly) { throw 'Choose one installation mode.' }
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $env:UV_PYTHON_INSTALL_DIR = Join-Path $root '.runtime\python'
@@ -22,7 +23,15 @@ if ($Nvfp4Only) {
     if ($LASTEXITCODE) { throw 'NVFP4 dependency check failed.' }
     return
 }
-uv pip install --python $python --only-binary :all: numpy==2.2.6 pillow==12.3.0 onnxruntime==1.32.0 opencv-python-headless==4.12.0.88 safetensors==0.8.0 tqdm filelock typing-extensions sympy networkx jinja2 fsspec setuptools
+$portrait = @('numpy==2.2.6', 'pillow==12.3.0', 'onnxruntime==1.32.0', 'opencv-python-headless==4.12.0.88')
+if ($PortraitOnly) {
+    uv pip install --python $python --only-binary :all: @portrait
+    if ($LASTEXITCODE) { throw 'Portrait dependencies failed to install.' }
+    & $python -I -B -c "import numpy,PIL,onnxruntime,cv2; print('Portrait tools ready')"
+    if ($LASTEXITCODE) { throw 'Portrait dependency check failed.' }
+    return
+}
+uv pip install --python $python --only-binary :all: @portrait safetensors==0.8.0 tqdm filelock typing-extensions sympy networkx jinja2 fsspec setuptools
 if ($LASTEXITCODE) { throw 'Media dependencies failed to install.' }
 # Use CPU inference only. Do not bring in Gradio or a second, GUI-enabled OpenCV.
 uv pip install --python $python --only-binary :all: --no-deps rtmlib==0.0.16 depth-anything-v2==0.1.0

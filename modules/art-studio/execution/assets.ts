@@ -10,6 +10,7 @@ import { CONTROL_LABELS, KREA_NVFP4_SOURCE, MEDIA_TOOLS } from '../rules/media-m
 import {
   ASSET_CATALOG,
   FRIENDLY_LORA_META,
+  PORTRAIT_ASSETS,
   type CatalogEntry,
   type CatalogFile
 } from '../rules/catalog.js'
@@ -376,7 +377,7 @@ export function scanLocalModels(engine: EngineId): EngineLocalModels {
   }
 }
 
-export const drawingFeatures = { kreaIdentity: true, accelerate8Gb: true, autoMemory: true, mossResident: true, aiReview: true, nvfp4: true, hardwareProfiles: true, agentStyle: true }
+export const drawingFeatures = { kreaIdentity: true, accelerate8Gb: true, autoMemory: true, mossResident: true, aiReview: true, nvfp4: true, hardwareProfiles: true, agentStyle: true, portrait: true }
 
 export async function getFullAssetInventory() {
   const profile = loadActiveHardwareProfile()
@@ -385,6 +386,7 @@ export async function getFullAssetInventory() {
   const required = new Set(Object.values(installation).flat())
   // 工具仅在创作台选用时检查和补装，不进入默认安装清单。
   for (const tool of Object.values(MEDIA_TOOLS)) if (tool.asset) required.add(tool.asset)
+  for (const asset of PORTRAIT_ASSETS) required.add(asset.id)
   for (const type of Object.keys(CONTROL_LABELS)) {
     required.add('guide-' + type)
     required.add('control-' + (type === 'coarse' ? 'lineart' : type))

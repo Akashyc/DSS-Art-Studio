@@ -7,7 +7,7 @@ import type { LightboxImage } from './ImageLightbox'
 import type { ChainedInput } from './StudioPanel'
 import { VideoCompare } from './VideoCompare'
 import { ReviewSummary } from './DrawingOptions'
-import { mediaTitle } from '../../../rules/media-modes'
+import { artworkLabel, mediaTitle } from '../../../rules/media-modes'
 
 interface GalleryPanelProps {
   items: ArtworkVersion[]
@@ -327,7 +327,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
 
     return base
       .filter((item) => {
-        if (engineFilter !== 'all' && item.engine !== engineFilter) return false
+        if (engineFilter !== 'all' && (item.portrait || item.engine !== engineFilter)) return false
         if (mediaFilter !== 'all' && item.mediaType !== mediaFilter) return false
         if (!q) return true
         return (
@@ -1013,7 +1013,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                             onPreviewImage(
                               {
                                 url: mediaUrl,
-                                title: `${item.engine.toUpperCase()} · ${item.mode} · ${item.id}`,
+                                title: `${artworkLabel(item, true)} · ${item.id}`,
                                 prompt: item.prompt,
                                 downloadName: item.filename
                               },
@@ -1097,7 +1097,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                                   onReplay(item)
                                 }}
                               >
-                                {item.replay === 'resolved' ? '复现配方' : '仅复用配置'}
+                                {item.portrait ? '查看立绘' : item.replay === 'resolved' ? '复现配方' : '仅复用配置'}
                               </button>
                             </div>
                           </div>
@@ -1118,7 +1118,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                             onReplay(item)
                           }}
                         >
-                          <span>🧪 {item.replay === 'resolved' ? '复现配方' : '仅复用配置'}</span>
+                          <span>🧪 {item.portrait ? '查看立绘' : item.replay === 'resolved' ? '复现配方' : '仅复用配置'}</span>
                         </button>
                         <button
                           type="button"
@@ -1159,6 +1159,13 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                         <div className="tile-popover-sep" />
                         {item.mediaType === 'image' && (
                           <>
+                            {!item.portrait && !protectedSet.has(item.id) && (
+                              <button type="button" className="tile-popover-item" onClick={() => {
+                                setOpenMenuId(null)
+                                onChain({ engine: 'krea2', mode: 'krea2-cutout', filePath: item.fullPath,
+                                  previewUrl: mediaUrl, sourceVersionId: item.id })
+                              }}>制作透明立绘</button>
+                            )}
                             <button
                               type="button"
                               className="tile-popover-item"
@@ -1545,10 +1552,10 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                 }}
               />
               <span className="poster-chip" style={{ position: 'absolute', top: 10, left: 10 }}>
-                A · {selectedImages[0].engine.toUpperCase()}
+                A · {artworkLabel(selectedImages[0])}
               </span>
               <span className="poster-chip" style={{ position: 'absolute', top: 10, right: 10 }}>
-                B · {selectedImages[1].engine.toUpperCase()}
+                B · {artworkLabel(selectedImages[1])}
               </span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 12 }}>

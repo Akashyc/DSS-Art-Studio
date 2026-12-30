@@ -21,6 +21,7 @@ import { LoraPickerModal } from './LoraPickerModal'
 import { RefCropModal } from './RefCropModal'
 import { TaskQueueSidebar } from './TaskQueueSidebar'
 import { AssetItem } from './AssetLibrary'
+import { PortraitPanel, type PortraitSource } from './PortraitPanel'
 import { QuickDraw } from './QuickDraw'
 import { DrawingOptions, drawingOptionError, type ReviewMode } from './DrawingOptions'
 
@@ -111,7 +112,8 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   onPreviewImage,
   isActiveTab = true
 }) => {
-  const [quick, setQuick] = useState(false)
+  const [entry, setEntry] = useState<'quick' | 'manual' | 'portrait'>('manual')
+  const [portrait, setPortrait] = useState<PortraitSource>()
   const [engine, setEngine] = useState<EngineId>('tela')
   const [mode, setMode] = useState<TaskMode>('tela-image')
   const media = isMediaTool(mode) ? MEDIA_TOOLS[mode] : null
@@ -405,7 +407,13 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   // Receive chained version from Gallery
   useEffect(() => {
     if (!chainedInput) return
-    setQuick(false)
+    if (chainedInput.mode === 'krea2-cutout') {
+      setPortrait({ path: chainedInput.filePath, sourceVersionId: chainedInput.sourceVersionId })
+      setEntry('portrait')
+      onConsumeChained()
+      return
+    }
+    setEntry('manual')
     leaveDrawingMode()
     const tool = isMediaTool(chainedInput.mode) || chainedInput.mode === 'tela-video-edit'
     setEngine(chainedInput.engine)
@@ -435,7 +443,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   // Receive LoRA picked from LoRA Center
   useEffect(() => {
     if (!pendingLora) return
-    setQuick(false)
+    setEntry('manual')
     if (mossRefEdit && pendingLora.engine === 'moss' && isMossEditLora(pendingLora.file)) {
       onConsumeLora()
       return
@@ -476,7 +484,13 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
   // Receive full recipe replay from Gallery
   useEffect(() => {
     if (!replayVersion) return
-    setQuick(false)
+    if (replayVersion.portrait) {
+      setPortrait({ path: String(replayVersion.params.canvasPath), sourceVersionId: replayVersion.sourceVersionId, result: replayVersion })
+      setEntry('portrait')
+      onConsumeReplay()
+      return
+    }
+    setEntry('manual')
     const p = replayVersion.params as Record<string, unknown>
     setAutoMemory(false)
     setMemoryTier(typeof p.memoryTierGb === 'number' ? p.memoryTierGb : undefined)
@@ -974,7 +988,7 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
 
   // Keyboard shortcuts (Ctrl+Enter to submit, Esc to close modals, Ctrl+V to paste reference image)
   useEffect(() => {
-    if (!isActiveTab || quick) return
+    if (!isActiveTab || entry !== 'manual') return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (loraPickerOpen) setLoraPickerOpen(false)
@@ -1006,19 +1020,22 @@ export const StudioPanel: React.FC<StudioPanelProps> = ({
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('paste', onPaste)
     }
-  }, [isActiveTab, quick, loraPickerOpen, showBatch, showRecipes, submitting, mode, handleSubmit])
+  }, [isActiveTab, entry, loraPickerOpen, showBatch, showRecipes, submitting, mode, handleSubmit])
 
   return (
     <div className="grid-studio">
       <div>
         <div className="seg-control studio-entry" role="group" aria-label="创作方式">
-          <button type="button" aria-pressed={quick} className={'seg-btn' + (quick ? ' active' : '')} onClick={() => setQuick(true)}>一键出图</button>
-          <button type="button" aria-pressed={!quick} className={'seg-btn' + (!quick ? ' active' : '')} onClick={() => setQuick(false)}>手动创作</button>
+          {([['quick', '一键出图'], ['manual', '手动创作'], ['portrait', '角色立绘']] as const).map(([key, title]) => (
+            <button key={key} type="button" aria-pressed={entry === key} className={'seg-btn' + (entry === key ? ' active' : '')}
+              onClick={() => setEntry(key)}>{title}</button>
+          ))}
         </div>
-        <div hidden={!quick}>
+        {entry === 'portrait' && <PortraitPanel inventory={inventory} tasks={tasks} incoming={portrait} onToast={onToast} />}
+        <div hidden={entry !== 'quick'}>
           <QuickDraw inventory={inventory} hardware={hardware} submitting={submitting} onSubmit={submitTask} onGoAssets={onGoAssets} />
         </div>
-        <div hidden={quick}>
+        <div hidden={entry !== 'manual'}>
         {inventory && !anyEngineReady && (
           <div className="card" style={{ marginBottom: 16, borderColor: 'var(--accent)', background: 'linear-gradient(135deg, var(--accent-soft), var(--bg-card))' }}>
             <div className="card-header" style={{ marginBottom: 8 }}>

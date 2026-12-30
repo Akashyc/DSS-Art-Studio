@@ -2,17 +2,22 @@
  * DSS-Art-Studio MCP stdio bridge (zero extra dependencies, JSON-RPC 2.0).
  * Connects AI Agents (DeepSeek Harness, Codex, Cursor, Antigravity, etc.) to the local Art Studio HTTP service.
  */
+import path from 'node:path'
 import readline from 'node:readline'
 import { SERVER_HOST, SERVER_PORT } from '../config.js'
 import type { getFullAssetInventory } from '../execution/assets.js'
+import type { CharacterProfile } from '../execution/characters.js'
+import type { portraitStatus } from '../execution/portrait.js'
 import type { StudioTask } from '../execution/queue.js'
 import { artworkReferences } from '../execution/versions.js'
-import { KREA_NVFP4, kreaIdentityEdit, REF_ROLES, TASK_MODES } from '../rules/media-modes.js'
+import { CUTOUT_METHODS, KREA_NVFP4, kreaIdentityEdit, REF_ROLES, TASK_MODES } from '../rules/media-modes.js'
 import { DRAWING_GUIDE, importReferences } from './drawing.js'
+import { planAgentPortrait, PORTRAIT_GUIDE, prepareAgentPortrait } from './portrait.js'
 import { applyAgentStyle, planAgentDrawing } from './style.js'
 import { listStyleRecipes } from './style-source.js'
 
 const BASE_URL = process.env.DSS_ART_STUDIO_URL || `http://${SERVER_HOST}:${SERVER_PORT}`
+const GUIDE = DRAWING_GUIDE + PORTRAIT_GUIDE
 
 async function callStudio(path: string, method = 'GET', body?: unknown): Promise<unknown> {
   const res = await fetch(`${BASE_URL}${path}`, {
@@ -30,18 +35,20 @@ async function callStudio(path: string, method = 'GET', body?: unknown): Promise
 const TOOLS = [
   {
     name: 'art_capabilities',
-    description: '查询已就绪的引擎、模型、各引擎 LoRA 文件名与触发词、推荐搭配和显存档位。点名风格或 LoRA 时先核对本地文件，不能只在提示词里写名称。',
+    description: '查询本机角色档案、透明立绘工具状态、已就绪的引擎、模型、各引擎 LoRA 文件名与触发词、推荐搭配和显存档位。点名风格或 LoRA 时先核对本地文件，不能只在提示词里写名称。',
     inputSchema: { type: 'object', properties: {} }
   },
   {
     name: 'art_generate',
     description:
-      DRAWING_GUIDE + ' 其他模式需指定 mode。krea2-upscale 为 Anime 6B 4×，tela-seedvr2、tela-upscale 分别为 SeedVR2、RelayVSR 2×。krea2-control 提取控制图，tela-interpolate 为 RIFE 双倍帧率。tela-video-edit 编辑原片，tela-dub 配音或加字幕。',
+      GUIDE + ' 其他模式需指定 mode。krea2-upscale 为 Anime 6B 4×，tela-seedvr2、tela-upscale 分别为 SeedVR2、RelayVSR 2×。krea2-control 提取控制图，tela-interpolate 为 RIFE 双倍帧率。tela-video-edit 编辑原片，tela-dub 配音或加字幕。',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
         intent: { type: 'string', enum: ['recreate'], description: '以人设图复刻另一张图时必填。原图和角色必须是不同文件。' },
+        characterId: { type: 'string', description: '从 art_capabilities.characters 选择有全身图的档案。省略 mode 按档案重绘并去背，krea2-cutout 只提取原立绘。' },
+        cutout: { type: 'string', enum: CUTOUT_METHODS, description: '透明立绘的去背方式。默认 auto，也可选动漫 anime、精细 matting 或双模型 dual。' },
         engine: { type: 'string', enum: ['tela', 'krea2', 'moss'], description: '通常省略，指定时须与模式和 LoRA 匹配。' },
         mode: {
           type: 'string',
@@ -84,7 +91,7 @@ const TOOLS = [
         },
         firstFramePath: { type: 'string', description: '视频首帧路径（工坊 data/ 目录内）' },
         lastFramePath: { type: 'string', description: '视频尾帧路径（工坊 data/ 目录内）' },
-        canvasPath: { type: 'string', description: '图生图、蒙版重绘或控制图提取的原图路径（工坊 data/ 目录内）' },
+        canvasPath: { type: 'string', description: '图生图、蒙版重绘或控制图提取的原图路径（工坊 data/ 目录内）。原图去背仅用已上传的 data/inputs 路径。' },
         controlType: { type: 'string', enum: ['lineart', 'coarse', 'pose', 'depth'], description: 'krea2-control 必填。krea2-ref 选填，先从首张参考图提取，再加载同类控制 LoRA。' },
         refinePrompt: { type: 'string', description: 'Krea2 单张出图后交给 MOSS 的精修指令，同时保存两版。' },
         localRefine: { type: 'boolean', description: '仅 moss-inpaint，裁出涂抹区域精修后贴回，原图其余像素保持不变。' },
@@ -111,7 +118,7 @@ const TOOLS = [
   },
   {
     name: 'art_task_status',
-    description: '按 taskId 查状态与成品路径。向用户逐项回报 materials 中实际采用的图片、用途与 LoRA 强度，预检或排队不能当成已生成。',
+    description: '按 taskId 查状态与成品路径。向用户逐项回报 materials 中实际采用的图片、用途与 LoRA 强度。透明立绘核对原稿版本、portrait 与 maskPath，预检或排队不能当成已生成。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -151,21 +158,33 @@ function writeRpc(msg: Record<string, unknown>) {
 function taskReport(task: StudioTask) {
   const versions = [task.version, ...(task.extraVersions || [])].filter((v) => v !== undefined)
   const materials = versions.length ? {
-    phase: '已入库',
+    phase: task.request.cutout && !versions.some(v => v.portrait) ? '原稿已入库，透明立绘尚未完成' : '已入库',
     versions: versions.map((v) => ({
       id: v.id, mode: v.mode, references: v.references, sourceNames: v.params.refSourceNames, loras: v.params.loras, stylePlan: v.params.stylePlan,
+      characterId: v.params.characterId, characterName: v.params.characterName, cutout: v.params.cutout,
+      ...(v.portrait && {
+        portrait: v.portrait, maskPath: path.join(path.dirname(v.fullPath), 'mask.png'),
+        sourceVersionId: v.sourceVersionId ?? v.params.sourceVersionId
+      }),
       accelerate8Gb: v.params.accelerate8Gb, diffusionFile: v.params.diffusionFile, textEncoderFile: v.params.textEncoderFile,
       hardwareProfileId: v.hardwareProfileId, memoryDecision: v.memoryDecision, review: v.review
     }))
   } : {
     phase: task.request.dryRun ? '预检参数，未生成' : '提交参数，尚无成品',
     mode: task.request.mode, references: artworkReferences(task.request), loras: task.request.loras || [], stylePlan: task.request.stylePlan,
+    characterId: task.request.characterId, characterName: task.request.characterName, cutout: task.request.cutout,
+    ...(task.request.cutout && { sourceVersionId: task.request.sourceVersionId }),
     sourceNames: task.request.refSourceNames, accelerate8Gb: task.request.accelerate8Gb
   }
   return { materials, ...task }
 }
 
-async function handleToolCall(name: string, args: Record<string, unknown>) {
+async function getPortraitStatus() {
+  const { runtime, anime, matting } = await callStudio('/api/portraits/status') as Awaited<ReturnType<typeof portraitStatus>>
+  return { runtime: runtime === true, anime: anime === true, matting: matting === true }
+}
+
+export async function handleToolCall(name: string, args: Record<string, unknown>) {
   if (name === 'art_capabilities') {
     const [inventory, hw, res] = await Promise.all([
       callStudio('/api/assets') as Promise<Awaited<ReturnType<typeof getFullAssetInventory>>>,
@@ -182,12 +201,23 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
         ]))
       ]))
     }
-    return { guide: DRAWING_GUIDE, styleRecipes: listStyleRecipes(), drawingFeatures: inventory.drawingFeatures, assets, review: inventory.review, hardware: hw, resources: res }
+    const result = { guide: DRAWING_GUIDE, styleRecipes: listStyleRecipes(), drawingFeatures: inventory.drawingFeatures, assets, review: inventory.review, hardware: hw, resources: res }
+    if (inventory.drawingFeatures?.portrait !== true) return result
+    const [profiles, portrait] = await Promise.all([callStudio('/api/characters') as Promise<CharacterProfile[]>, getPortraitStatus()])
+    const characters = profiles.map(({ id, name, engine, portraitPath }) => ({ id, name, engine, hasPortrait: !!portraitPath }))
+    return { ...result, guide: GUIDE, characters, portrait }
   }
   if (name === 'art_generate') {
     const fields = TOOLS.find((tool) => tool.name === name)!.inputSchema.properties
     const unknown = Object.keys(args).filter((key) => !Object.hasOwn(fields, key))
     if (unknown.length) throw new Error('工坊无法使用这些参数：' + unknown.join('、') + '。参考图请用 refPaths 和 refRoles，LoRA 请用 loras。')
+    const portrait = planAgentPortrait(args)
+    if (portrait) {
+      const health = await callStudio('/api/health') as { drawingFeatures?: Record<string, boolean> }
+      if (health.drawingFeatures?.portrait !== true) throw new Error('当前服务尚未加载角色档案和透明立绘，请更新并重启工坊服务。')
+      const request = await prepareAgentPortrait(portrait, await getPortraitStatus(), BASE_URL)
+      return taskReport(await callStudio('/api/portraits', 'POST', request) as StudioTask)
+    }
     const { plan, options } = planAgentDrawing(args)
     const required = {
       agentStyle: plan.aiReview && plan.refRoles?.includes('角色') && '角色对照审图',
@@ -221,9 +251,11 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
   throw new Error(`未知工具：${name}`)
 }
 
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+if (process.argv[1] && !path.relative(process.argv[1], import.meta.filename)) {
+  readline.createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', handleLine)
+}
 
-rl.on('line', async (line) => {
+async function handleLine(line: string) {
   const trimmed = line.trim()
   if (!trimmed) return
   let req: { jsonrpc?: string; id?: unknown; method?: string; params?: Record<string, unknown> }
@@ -243,7 +275,7 @@ rl.on('line', async (line) => {
         result: {
           protocolVersion: '2024-11-05',
           capabilities: { tools: {} },
-          instructions: DRAWING_GUIDE,
+          instructions: GUIDE,
           serverInfo: { name: 'dss-art-studio', version: '0.1.0-demo' }
         }
       })
@@ -277,4 +309,4 @@ rl.on('line', async (line) => {
       }
     })
   }
-})
+}

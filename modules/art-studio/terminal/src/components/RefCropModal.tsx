@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 
 interface RefCropModalProps {
+  nativeSize?: boolean
   imageUrl: string | null
   onApply: (croppedFile: File) => Promise<void>
   onClose: () => void
@@ -13,16 +14,22 @@ interface Rect {
   h: number
 }
 
-export const RefCropModal: React.FC<RefCropModalProps> = ({ imageUrl, onApply, onClose }) => {
+export const RefCropModal: React.FC<RefCropModalProps> = ({ imageUrl, onApply, onClose, nativeSize }) => {
   const imgRef = useRef<HTMLImageElement | null>(null)
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const [rect, setRect] = useState<Rect>({ x: 10, y: 8, w: 50, h: 75 }) // percentage 0..100
   const [dragging, setDragging] = useState<{ startX: number; startY: number } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
 
   useEffect(() => {
     if (!imageUrl) return
     setRect({ x: 12, y: 6, w: 52, h: 78 })
+    setError('')
+  }, [imageUrl])
+
+  useEffect(() => {
+    if (!imageUrl) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !busy) onClose()
     }
@@ -68,16 +75,16 @@ export const RefCropModal: React.FC<RefCropModalProps> = ({ imageUrl, onApply, o
     const img = imgRef.current
     if (!img || !img.naturalWidth || !img.naturalHeight) return
     setBusy(true)
+    setError('')
     try {
       const sx = Math.round((rect.x / 100) * img.naturalWidth)
       const sy = Math.round((rect.y / 100) * img.naturalHeight)
-      const sw = Math.max(32, Math.round((rect.w / 100) * img.naturalWidth))
-      const sh = Math.max(32, Math.round((rect.h / 100) * img.naturalHeight))
+      const sw = Math.min(img.naturalWidth - sx, Math.max(nativeSize ? 1 : 32, Math.round((rect.w / 100) * img.naturalWidth)))
+      const sh = Math.min(img.naturalHeight - sy, Math.max(nativeSize ? 1 : 32, Math.round((rect.h / 100) * img.naturalHeight)))
 
-      const maxEdge = 1536
-      const scale = Math.min(1, maxEdge / Math.max(sw, sh))
-      const cw = Math.max(16, Math.round(sw * scale))
-      const ch = Math.max(16, Math.round(sh * scale))
+      const scale = nativeSize ? 1 : Math.min(1, 1536 / Math.max(sw, sh))
+      const cw = nativeSize ? sw : Math.max(16, Math.round(sw * scale))
+      const ch = nativeSize ? sh : Math.max(16, Math.round(sh * scale))
 
       const canvas = document.createElement('canvas')
       canvas.width = cw
@@ -92,6 +99,8 @@ export const RefCropModal: React.FC<RefCropModalProps> = ({ imageUrl, onApply, o
       const file = new File([blob], `cropped-ref-${Date.now()}.png`, { type: 'image/png' })
       await onApply(file)
       onClose()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
     }
@@ -132,6 +141,7 @@ export const RefCropModal: React.FC<RefCropModalProps> = ({ imageUrl, onApply, o
               ref={imgRef}
               src={imageUrl}
               alt="待裁剪参考图"
+              onError={() => setError('无法读取原图，请重新选择。')}
               draggable={false}
               style={{ display: 'block', maxWidth: '100%', maxHeight: '58vh', borderRadius: 6 }}
             />
@@ -150,12 +160,13 @@ export const RefCropModal: React.FC<RefCropModalProps> = ({ imageUrl, onApply, o
           </div>
         </div>
 
+        {error && <p role="alert" className="asset-error">{error}</p>}
         <div className="actions-bar" style={{ justifyContent: 'flex-end', marginTop: 14 }}>
           <button type="button" className="btn btn-sm" disabled={busy} onClick={onClose}>
             取消 (ESC)
           </button>
           <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={handleConfirm}>
-            {busy ? '裁剪上传中...' : '✂ 应用裁剪并替换参考图'}
+            {busy ? '裁剪上传中...' : nativeSize ? '用作全身立绘' : '✂ 应用裁剪并替换参考图'}
           </button>
         </div>
       </div>

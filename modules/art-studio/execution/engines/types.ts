@@ -12,6 +12,7 @@ export interface EngineRunContext {
 }
 
 export interface EngineRunResult {
+  portrait?: import('../portrait.js').PortraitInfo
   outputPath: string
   /** 引擎实际采用的参数，覆盖用户请求中的默认值和自动选择项。 */
   applied?: Partial<GenerationRequest>

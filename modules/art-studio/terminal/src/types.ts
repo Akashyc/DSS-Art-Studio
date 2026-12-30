@@ -1,6 +1,8 @@
 export type EngineId = 'krea2' | 'moss' | 'tela'
 
 import type { TaskMode } from '../../rules/validator'
+export type { CharacterProfile } from '../../execution/characters'
+export type { PortraitRequest, CutoutMethod } from '../../rules/media-modes'
 export type { TaskMode, ControlType } from '../../rules/validator'
 
 export interface FileStatus {
@@ -172,7 +174,7 @@ export interface AssetInventoryResponse {
   ramTierGb?: number | null
   ramGb?: number
   installation?: { engines: string[]; models: string[]; common: string[] }
-  drawingFeatures?: { kreaIdentity?: boolean; accelerate8Gb?: boolean; autoMemory?: boolean; aiReview?: boolean; nvfp4?: boolean; mossResident?: boolean; hardwareProfiles?: boolean }
+  drawingFeatures?: { portrait?: boolean; kreaIdentity?: boolean; accelerate8Gb?: boolean; autoMemory?: boolean; aiReview?: boolean; nvfp4?: boolean; mossResident?: boolean; hardwareProfiles?: boolean }
   review?: { ready: boolean; missing: string[] }
   catalog: AssetStatus[]
   presets: PresetStatus[]
@@ -229,6 +231,7 @@ export interface SystemResources {
 }
 
 export interface ArtworkVersion {
+  portrait?: import('../../execution/portrait').PortraitInfo
   hardwareProfileId?: string
   ramTierGb?: number | null
   ramGb?: number
@@ -277,7 +280,7 @@ export interface AlbumsListResponse {
 
 export interface StudioTask {
   id: string
-  step: 'generate' | 'review' | 'refine' | 'verify' | 'save'
+  step: 'generate' | 'cutout' | 'review' | 'refine' | 'verify' | 'save'
   memoryDecision?: import('../../execution/resources').MemoryDecision
   interrupted?: boolean
   createdAt: string

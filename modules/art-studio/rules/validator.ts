@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DATA_ROOT, ENGINE_DIRS, MODEL_DIRS, RUNTIME_ROOT, type EngineId } from '../config.js'
 import type { HardwareProfile } from './hardware.js'
-import { CONTROL_LABELS, REF_ROLES, accelerationIssue, controlConflict, h3FrameCount, isKreaReferenceLora, isMediaTool, isMossEditLora, isReviewMode, kreaIdentityEdit, nvfp4Issue, referenceNumbers, type ReferenceRole, TASK_MODES, type TaskMode, type ControlType } from './media-modes.js'
+import { CONTROL_LABELS, REF_ROLES, CUTOUT_METHODS, type CutoutMethod, accelerationIssue, controlConflict, h3FrameCount, isKreaReferenceLora, isMediaTool, isMossEditLora, isReviewMode, kreaIdentityEdit, nvfp4Issue, referenceNumbers, type ReferenceRole, TASK_MODES, type TaskMode, type ControlType } from './media-modes.js'
 
 export class ValidationError extends Error {
   constructor(message: string) {
@@ -95,6 +95,10 @@ export interface LoraSpec {
 export interface GenerationRequest {
   engine: EngineId
   mode: TaskMode
+  characterId?: string
+  characterName?: string
+  cutout?: CutoutMethod
+  maskBaseId?: string
   prompt: string
   negativePrompt?: string
   width?: number
@@ -210,10 +214,17 @@ export function validateGenerationRequest(req: GenerationRequest, profile: Hardw
       throw new ValidationError('提示词包含图号，请把原图放第一位、人设图放第二位，并核对图号。')
     }
   }
-  if (req.canvasPath && !['moss-inpaint', 'moss-img2img', 'krea2-control'].includes(req.mode)) {
+  if (req.cutout !== undefined || req.mode === 'krea2-cutout' || req.characterId !== undefined) {
+    if (!req.cutout || !CUTOUT_METHODS.includes(req.cutout) || (req.batchCount ?? 1) !== 1 || req.aiReview || req.refinePrompt !== undefined) {
+      throw new ValidationError('透明立绘需选择一种去背方式，每次制作单张，不与审图或精修串联。')
+    }
+    if (req.mode !== 'krea2-cutout' && (!req.characterId || !['krea2-ref', 'moss-ref-edit'].includes(req.mode) ||
+        refs.length !== 1 || req.refRoles?.[0] !== '角色')) throw new ValidationError('重绘立绘需要角色档案中的一张全身参考。')
+  }
+  if (req.canvasPath && !['moss-inpaint', 'moss-img2img', 'krea2-control', 'krea2-cutout'].includes(req.mode)) {
     throw new ValidationError('此模式不会读取底图。多图复刻请将原图与人设图一起放入 refPaths，并逐张标明用途。')
   }
-  if (req.maskPath && req.mode !== 'moss-inpaint') throw new ValidationError('只有 MOSS 蒙版重绘会读取蒙版。请先完成参考编辑，再用成图做局部重绘。')
+  if (req.maskPath && req.mode !== 'moss-inpaint' && req.mode !== 'krea2-cutout') throw new ValidationError('只有 MOSS 蒙版重绘会读取蒙版。请先完成参考编辑，再用成图做局部重绘。')
   if (req.upscaleInputPath && !['krea2-upscale', 'tela-upscale', 'tela-seedvr2'].includes(req.mode)) {
     throw new ValidationError('只有超分会读取 upscaleInputPath。绘画参考图请放入 refPaths，并逐张标明用途。')
   }
@@ -323,6 +334,15 @@ export function validateGenerationRequest(req: GenerationRequest, profile: Hardw
       (req.dubPath !== undefined && (typeof req.dubPath !== 'string' || !/\.wav$/i.test(req.dubPath))) ||
       (req.subtitlePath !== undefined && (typeof req.subtitlePath !== 'string' || !/\.srt$/i.test(req.subtitlePath)))) {
       throw new ValidationError('请指定 WAV 配音或 SRT 字幕。')
+    }
+    return
+  }
+  if (req.mode === 'krea2-cutout') {
+    if (typeof req.canvasPath !== 'string' || !/\.(png|jpe?g|webp|bmp)$/i.test(req.canvasPath)) {
+      throw new ValidationError('透明立绘需要一张 PNG、JPEG、WebP 或 BMP 原图。')
+    }
+    if (req.maskPath !== undefined && (typeof req.maskPath !== 'string' || !/\.png$/i.test(req.maskPath))) {
+      throw new ValidationError('修正蒙版需要与原图同尺寸的 PNG。')
     }
     return
   }

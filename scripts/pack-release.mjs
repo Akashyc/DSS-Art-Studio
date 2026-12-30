@@ -26,7 +26,7 @@ await buildStudio(path.join(STAGE_DIR, 'dist'))
 
 console.log(`[pack] 2/4 组装纯净绿色目录: ${STAGE_DIR}`)
 fs.mkdirSync(path.join(STAGE_DIR, 'scripts/media-tools'), { recursive: true })
-for (const file of ['install-media-tools.ps1', 'install-review.ps1', 'media-tools/krea_nvfp4.py', 'media-tools/run.py', 'media-tools/controls.py', 'media-tools/rife.py', 'media-tools/krea-control.dgl', 'media-tools/krea-identity.dgl']) {
+for (const file of ['install-media-tools.ps1', 'install-review.ps1', 'media-tools/krea_nvfp4.py', 'media-tools/run.py', 'media-tools/controls.py', 'media-tools/portrait.py', 'media-tools/rife.py', 'media-tools/krea-control.dgl', 'media-tools/krea-identity.dgl']) {
   fs.copyFileSync(path.join(ROOT, 'scripts', file), path.join(STAGE_DIR, 'scripts', file))
 }
 
@@ -48,6 +48,7 @@ const emptyDirs = [
   'data/derived',
   'data/settings',
   'data/models/review',
+  'data/models/portrait',
   'data/models/tela/diffusion_models',
   'data/models/tela/text_encoders',
   'data/models/tela/vae',
@@ -112,7 +113,9 @@ const guideText = `DSS 艺术工坊 · Art Studio（Windows x64 绿色便携版 
    - 保持黑色命令行窗口开启，关闭窗口即停止服务。
 
 2. 首次使用：下载引擎与模型
-   - 提取控制图、局部精修和插帧还需要独立的 CPU 工具。安装 uv 后在 PowerShell 运行 .\\scripts\\install-media-tools.ps1，Python 与依赖均保存在工坊内。
+   - 透明立绘、提取控制图、局部精修和插帧还需要独立的 CPU 工具。安装 uv 后在 PowerShell 运行 .\\scripts\\install-media-tools.ps1，Python 与依赖均保存在工坊内。
+   - 只做立绘可改用 .\\scripts\\install-media-tools.ps1 -PortraitOnly。打开「创作台 → 角色立绘」，上传原图或新建档案。多视角人设图先裁出单人全身图。
+   - 立绘已有透明通道时可直接保留。需要去背时按提示安装模型，也可将动漫去背模型 isnetis.onnx 或精细去背模型 birefnet.onnx 放入 data/models/portrait 后重新扫描。
    - 打开网页顶部「引擎与模型」：
      * 上方单独列出三套引擎。显存可选 8、12、16 或 24 GB+，系统内存默认自动，也可手选 16、24、32、48 或 64 GB+。
      * 适配模型随显存和内存一起筛选。同类有多款时，优先安装推荐型号。通用模型包括必需的解码器、MOSS 四步和 pi-H3 四步等权重。切档保留已安装文件。
@@ -134,6 +137,7 @@ const guideText = `DSS 艺术工坊 · Art Studio（Windows x64 绿色便携版 
 
 4. 独立原型的 Agent 连接（MCP）。Nexus 整合版沿用原宿主配置。
    - 打开网页顶部「Agent 连接」，可直接一键复制适配当前绿色版路径的 MCP 配置，接入 Codex / Cursor / Antigravity / DeepSeek Harness 等客户端。
+   - 用 art_capabilities 查看 characters 和 portrait。art_generate 提供 characterId 可重绘并去背，再指定 mode="krea2-cutout" 则直接提取原立绘。用 art_task_status 查看原稿、成品和 maskPath。
    - 先用 art_capabilities 查看当前档位和缺件。art_generate 的 autoMemory 控制动态显存，aiReview 可填 select 或 repair。
    - Krea2、MOSS 默认按提示词或授权图片搭配已安装的画风 LoRA。手选优先，autoStyle 传 false 可关闭。指定满意作品用 styleVersionId，配方用 recipeId。
    - 需要选优时传 batchCount。本地审图就绪后，多张候选会自动评分并保留全部原稿。

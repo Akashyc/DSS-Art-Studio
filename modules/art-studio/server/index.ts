@@ -87,6 +87,10 @@ import {
   saveActiveHardwareProfile,
   type HardwareProfileId
 } from '../rules/hardware.js'
+import { deleteCharacter, listCharacters, saveCharacter } from '../execution/characters.js'
+import { portraitRequest } from '../execution/portrait-request.js'
+import { portraitStatus } from '../execution/portrait.js'
+import type { PortraitRequest } from '../rules/media-modes.js'
 import { assertInsideRoot, type GenerationRequest } from '../rules/validator.js'
 
 const MIME: Record<string, string> = {
@@ -368,9 +372,9 @@ const server = http.createServer(async (req, res) => {
         genericJson,
         codexCmd,
         tools: [
-          { name: 'art_capabilities', desc: '查询就绪引擎、模型、LoRA 清单、推荐搭配与硬件档位' },
-          { name: 'art_generate', desc: '按图片用途选模式，自动补齐必需 LoRA。双图复刻、精修、控制图、视频编辑、插帧和超分' },
-          { name: 'art_task_status', desc: '核对实际参考图、用途、LoRA 与强度，查看状态、日志与成品路径' },
+          { name: 'art_capabilities', desc: '查询引擎、模型、LoRA、推荐搭配、硬件档位、角色档案和去背工具' },
+          { name: 'art_generate', desc: '按图片用途选模式，自动补齐必需 LoRA。支持角色重绘与透明立绘、双图复刻、精修、控制图、视频编辑、插帧和超分' },
+          { name: 'art_task_status', desc: '核对实际参考图、用途、LoRA 与强度，查看状态、日志、原稿、透明立绘与蒙版路径' },
           { name: 'art_retry_task', desc: '核实原任务后沿用相同编号，仅重试失败步骤' },
           { name: 'art_list_gallery', desc: '列出作品版本库与历史参数' },
           { name: 'art_cancel_task', desc: '取消排队或运行中的任务' }
@@ -463,6 +467,16 @@ const server = http.createServer(async (req, res) => {
     }
 
     // Tasks & Queue
+    if (req.method === 'GET' && pathname === '/api/characters') return sendJson(res, 200, listCharacters())
+    if (req.method === 'POST' && pathname === '/api/characters') return sendJson(res, 200, saveCharacter(await readJsonBody(req)))
+    if (req.method === 'DELETE' && pathname.startsWith('/api/characters/')) {
+      return sendJson(res, 200, { ok: deleteCharacter(pathname.slice('/api/characters/'.length)) })
+    }
+    if (req.method === 'GET' && pathname === '/api/portraits/status') return sendJson(res, 200, await portraitStatus())
+    if (req.method === 'POST' && pathname === '/api/portraits') {
+      const body = await readJsonBody<PortraitRequest>(req)
+      return sendJson(res, 200, taskQueue.submit(portraitRequest(body)))
+    }
     if (req.method === 'GET' && pathname === '/api/tasks') {
       return sendJson(res, 200, taskQueue.list())
     }
@@ -475,6 +489,9 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && pathname === '/api/tasks') {
       const body = await readJsonBody<GenerationRequest>(req)
+      if (body.characterId !== undefined || body.cutout !== undefined || body.mode === 'krea2-cutout') {
+        throw new Error('请从角色立绘入口创建任务，核对原图和角色档案。')
+      }
       const task = taskQueue.submit(body)
       return sendJson(res, 200, task)
     }

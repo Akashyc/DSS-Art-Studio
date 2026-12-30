@@ -1,7 +1,26 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { SETTINGS_ROOT } from '../config.js'
+import { DATA_ROOT, SETTINGS_ROOT } from '../config.js'
+import { assertInsideRoot } from '../rules/validator.js'
+
+// 相册界面允许损坏的索引回退为空列表。复用素材时无解锁权限，不能把读失败当作公开。
+export function assertPublicArtwork(id: string) {
+  let restricted: boolean
+  try {
+    const file = assertInsideRoot(path.join(SETTINGS_ROOT, 'albums.json'), DATA_ROOT)
+    if (!fs.lstatSync(file, { throwIfNoEntry: false })) return
+    const albums = JSON.parse(fs.readFileSync(file, 'utf8'))
+    if (!Array.isArray(albums) || albums.some(a => typeof a?.id !== 'string' || !a.id.trim() ||
+      typeof a.name !== 'string' || !Array.isArray(a.artworkIds) ||
+      a.artworkIds.some((key: unknown) => typeof key !== 'string' || !key || key !== key.trim()) ||
+      typeof a.hidden !== 'boolean' || typeof a.locked !== 'boolean')) throw new Error()
+    restricted = albums.some(a => (a.hidden || a.locked) && a.artworkIds.includes(id))
+  } catch {
+    throw new Error('无法确认相册权限，请先核对相册记录。')
+  }
+  if (restricted) throw new Error('不能复用隐藏或锁定相册中的作品。')
+}
 
 export interface AlbumRecord {
   id: string

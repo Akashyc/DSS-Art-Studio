@@ -173,8 +173,14 @@ it('重绘后去背失败可在重启后续做，保留原稿、提交时的角�
   const request = portraitRequest(body)
   saveCharacter({ ...profile, name: '已更新' })
   assert.throws(() => portraitRequest(body), /已更新/)
-  const engine = t.mock.method(krea2Adapter, 'run', async ({ request, outputDir, tempDir }: import('../modules/art-studio/execution/engines/types.js').EngineRunContext) => {
+  const engine = t.mock.method(krea2Adapter, 'run', async ({ request, outputDir, tempDir, onLog, taskId }: import('../modules/art-studio/execution/engines/types.js').EngineRunContext) => {
     assert.deepEqual(request.refPaths, [path.join(tempDir, 'portrait-reference.png')])
+    onLog('loading VAE 100%')
+    assert.equal(queue.get(taskId)?.progress, 15)
+    onLog('|==========>             | 4/8 -  23.31s/it - ETA 02:16')
+    onLog('loading split weights for DiT')
+    assert.equal(queue.get(taskId)?.progress, 54)
+    assert.match(queue.get(taskId)!.stage, /重绘立绘.*4\/8/)
     assert.deepEqual(request.loras, [{ file: KREA_IDENTITY, strength: 1 }])
     const outputPath = path.join(outputDir, 'raw.png')
     pngHeader(outputPath, 3, 1)

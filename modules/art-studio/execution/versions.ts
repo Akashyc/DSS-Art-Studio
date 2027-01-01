@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DERIVED_ROOT, ENGINE_DIRS, OUTPUTS_ROOT, SETTINGS_ROOT, STUDIO_PREFS_FILE, type EngineId } from '../config.js'
 import { findEngineBinary, type GenerationRequest, type TaskMode } from '../rules/validator.js'
+import { TURN_LABELS, TURN_VIEWS } from '../rules/turnaround.js'
 import { isMediaTool, CONTROL_LABELS } from '../rules/media-modes.js'
 import type { EngineRunResult } from './engines/types.js'
 
@@ -82,6 +83,9 @@ export function artworkReferences(params: GenerationRequest) {
   const references: NonNullable<ArtworkVersion['references']> = []
   const reference = (role: string, file?: string) => {
     if (file) references.push({ role, path: file })
+  }
+  if (params.mode === 'krea2-sheet') {
+    params.turnaround?.inputs?.forEach((id, i) => reference(TURN_LABELS[TURN_VIEWS[i]], path.join(getActiveOutputRoot(), id, 'output.png')))
   }
   reference('底图', params.canvasPath)
   reference(params.mode === 'krea2-cutout' ? '透明蒙版' : params.maskRegions?.find((r) => r.maskPath === params.maskPath)?.name || '重绘区', params.maskPath)

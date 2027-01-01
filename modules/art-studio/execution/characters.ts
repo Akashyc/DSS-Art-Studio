@@ -5,6 +5,7 @@ import { DATA_ROOT, INPUTS_ROOT, MODEL_DIRS, SETTINGS_ROOT } from '../config.js'
 import { CURATED_ONLINE_LORAS } from '../rules/catalog.js'
 import { isCharacterLora } from '../rules/character-lora.js'
 import { isKreaReferenceLora } from '../rules/media-modes.js'
+import { TURN_VIEWS, type TurnView } from '../rules/turnaround.js'
 import { assertDataFile, assertInsideRoot, assertModelFile, ValidationError, type GenerationRequest, type LoraSpec } from '../rules/validator.js'
 import { scanLocalModels } from './assets.js'
 import { resolveLoras } from './reference-inputs.js'
@@ -187,7 +188,14 @@ export function deleteCharacter(id: string): boolean {
   return true
 }
 
-export function planCharacter(id: string, prompt: string): GenerationRequest {
+const turnDirections: Record<TurnView, string> = {
+  front: '正面全身（front view）。头、胸、髋和双脚正对镜头，双眼平视，左右肩齐平。',
+  side: '严格 90° 侧面全身（left-facing profile）。头、胸、髋和双脚一致朝向画面左侧，鼻尖与鞋尖向左，只见近侧一只眼，远侧肢体自然遮挡。',
+  back: '严格 180° 背面全身（rear view）。人物完全背向镜头，后脑、双肩背部、后腰和鞋跟朝向镜头。头与躯干同向，不回头，不露五官。'
+}
+
+export function planCharacter(id: string, prompt: string, view?: TurnView): GenerationRequest {
+  if (view !== undefined && !TURN_VIEWS.includes(view)) throw new ValidationError('请选择正面、侧面或背面。')
   const profile = getCharacter(id)
   const { engine, portraitPath, appearance, avoid, triggerWords } = profile
   if (!portraitPath) {
@@ -197,6 +205,7 @@ export function planCharacter(id: string, prompt: string): GenerationRequest {
   checkPicture(portraitPath, '全身立绘')
   checkWeights(profile)
   const krea = engine === 'krea2'
+  const action = field(prompt, '动作')
   const request = resolveLoras({
     characterId: id, characterName: profile.name,
     engine, mode: krea ? 'krea2-ref' : 'moss-ref-edit', refPaths: [portraitPath], refRoles: ['角色'],
@@ -204,9 +213,12 @@ export function planCharacter(id: string, prompt: string): GenerationRequest {
     negativePrompt: krea ? undefined : '人物出框，裁切，额外的首饰，额外的肢体，拼贴，多人，文字，投影',
     prompt: [
       triggerWords,
-      '只画参考图中同一位角色的单人全身立绘，保持五官、发型发色、体型比例、服装配色与配饰一致。',
+      view && turnDirections[view],
+      view ? '按指定视角重新绘制单人全身立绘，替换参考图的姿势与朝向。保持同一角色的体型比例、发型发色、服装配色、配饰位置与画风。只画此视角可见的特征。'
+        : '只画参考图中同一位角色的单人全身立绘，保持五官、发型发色、体型比例、服装配色与配饰一致。',
       appearance && '外观特征为' + appearance,
-      field(prompt, '动作') || '正面中立站姿，双手自然垂下，双脚平行稍分开，双腿不交叉。',
+      view ? '平视正交投影，只画一个视角。中立站姿，双臂自然下垂稍离躯干，双腿不交叉，双脚平行，鞋底落在同一水平线上。'
+        : action || '正面中立站姿，双手自然垂下，双脚平行稍分开，双腿不交叉。',
       avoid && '禁止变化项为' + avoid,
       '镜头稍拉远，单人居中，人物高度约占画面八成。从头顶到鞋底完整入画，发梢、衣摆和原有的附属结构与画框四边都留有空隙，不增加配饰或肢体。浅色纯底，无投影、文字、边框或分格。'
     ].filter(Boolean).join('\n')

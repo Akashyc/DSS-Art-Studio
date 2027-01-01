@@ -2,7 +2,7 @@ import type {
   AlbumsListResponse,
   ArtworkVersion,
   AssetInventoryResponse,
-  CharacterProfile, PortraitRequest,
+  CharacterProfile, PortraitRequest, TurnaroundRequest, TurnaroundSet,
   DownloadState,
   EngineDoctorResult,
   EngineId,
@@ -110,6 +110,10 @@ export const api = {
   portraitStatus: () => requestJson<{ runtime: boolean; anime: boolean; matting: boolean }>('/api/portraits/status'),
   submitPortrait: (body: PortraitRequest) =>
     requestJson<StudioTask>('/api/portraits', { method: 'POST', body: JSON.stringify(body) }),
+  getTurnaround: (characterId: string) =>
+    requestJson<TurnaroundSet | null>('/api/turnarounds?characterId=' + encodeURIComponent(characterId)),
+  submitTurnaround: (body: TurnaroundRequest) =>
+    requestJson<TurnaroundSet>('/api/turnarounds', { method: 'POST', body: JSON.stringify(body) }),
   listTasks: () => requestJson<StudioTask[]>('/api/tasks'),
   getTask: (id: string) => requestJson<StudioTask>('/api/tasks/' + encodeURIComponent(id)),
   retryTask: (id: string) => requestJson<StudioTask>('/api/tasks/' + encodeURIComponent(id) + '/retry', { method: 'POST' }),

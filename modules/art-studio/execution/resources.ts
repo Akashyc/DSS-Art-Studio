@@ -108,7 +108,7 @@ export function planMemory(res: SystemResources, profile: HardwareProfile, reque
 
 export function checkResources(res: SystemResources, profile: HardwareProfile, request: GenerationRequest, warm: boolean,
   autoReserve?: { vram: number; commit: number }) {
-  const cpu = request.mode === 'krea2-cutout' || request.mode === 'krea2-control' || request.mode === 'tela-interpolate' || request.mode === 'tela-dub'
+  const cpu = request.mode === 'krea2-sheet' || request.mode === 'krea2-cutout' || request.mode === 'krea2-control' || request.mode === 'tela-interpolate' || request.mode === 'tela-dub'
   const selected = getHardwareProfile(profile.id, profile.ramTierGb)
   // 手选档或从不同硬件恢复的自动档必须核对物理总量，页面文件增加的提交额度不能补足内存档位。
   const pinnedRam = profile.ramTierGb != null || profile.ramGb !== selected.ramGb

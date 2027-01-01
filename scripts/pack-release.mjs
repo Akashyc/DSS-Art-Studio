@@ -115,6 +115,7 @@ const guideText = `DSS 艺术工坊 · Art Studio（Windows x64 绿色便携版 
 2. 首次使用：下载引擎与模型
    - 透明立绘、提取控制图、局部精修和插帧还需要独立的 CPU 工具。安装 uv 后在 PowerShell 运行 .\\scripts\\install-media-tools.ps1，Python 与依赖均保存在工坊内。
    - 只做立绘可改用 .\\scripts\\install-media-tools.ps1 -PortraitOnly。打开「创作台 → 角色立绘」，上传原图或新建档案。多视角人设图先裁出单人全身图。
+   - 选中有全身图的档案，切到「三视图」，依次生成正面、侧面、背面。可单张重做。确认前请保留任务记录，点「确认三张并排版」后自动保存 2496 × 1248 透明 PNG。重做后需重新确认。
    - 立绘已有透明通道时可直接保留。需要去背时按提示安装模型，也可将动漫去背模型 isnetis.onnx 或精细去背模型 birefnet.onnx 放入 data/models/portrait 后重新扫描。
    - 打开网页顶部「引擎与模型」：
      * 上方单独列出三套引擎。显存可选 8、12、16 或 24 GB+，系统内存默认自动，也可手选 16、24、32、48 或 64 GB+。

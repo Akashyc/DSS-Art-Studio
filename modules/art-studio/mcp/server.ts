@@ -52,7 +52,7 @@ const TOOLS = [
         engine: { type: 'string', enum: ['tela', 'krea2', 'moss'], description: '通常省略，指定时须与模式和 LoRA 匹配。' },
         mode: {
           type: 'string',
-          enum: TASK_MODES,
+          enum: TASK_MODES.filter(mode => mode !== 'krea2-sheet'),
           description: '参考图逐张标明用途后可省略。单张角色、画风、姿势走 Krea2，复刻和多图组合走 MOSS。'
         },
         prompt: { type: 'string', description: '超分、控制图提取和插帧可省略。H3 编辑用 <Video 1> 指原视频，<Picture 1> 指首张参考图。' },

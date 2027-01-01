@@ -14,6 +14,7 @@ import { telaAdapter } from './engines/tela.js'
 import type { EngineAdapter, EngineDoctorResult, EngineRunContext } from './engines/types.js'
 import { residentManager } from './resident.js'
 import { preparePortraitReference, requirePortraitModels } from './portrait.js'
+import { currentTurnaround, runTurnaroundSheet } from './turnaround.js'
 import { runCutout } from './portrait-request.js'
 import { prepareInputs } from './reference-inputs.js'
 import { assessImage, compareCharacter, requireReview } from './review.js'
@@ -247,6 +248,10 @@ export class SingleGpuQueue extends EventEmitter {
     this.pending.delete(id)
   }
 
+  turnaround(characterId: string) {
+    return currentTurnaround(this.tasks, characterId)
+  }
+
   list(): StudioTask[] {
     return this.tasks.filter((t, index) => index < 30 || t.status === 'running' || t.status === 'queued')
   }
@@ -299,6 +304,12 @@ export class SingleGpuQueue extends EventEmitter {
     if (!task) throw new Error('未找到原任务。')
     if (task.status === 'running' || task.status === 'queued') return task
     if (task.status !== 'failed') throw new Error('只能重试失败或中断的任务。')
+    const tag = task.request.turnaround
+    if (tag) {
+      const group = this.turnaround(task.request.characterId!)
+      const selected = tag.view === 'sheet' ? group?.sheet : group?.views[tag.view]
+      if (selected?.id !== task.id) throw new Error('三视图已重做，请在当前组中重试。')
+    }
     if (trainingManager.isRunning() && !task.request.dryRun) throw new Error('请等待训练完成后重试。')
     const profile = taskHardware(task)
     const request = task.step === 'refine' ? profileRequest(refineRequest(task.request, task.version), profile) : task.request
@@ -395,7 +406,7 @@ export class SingleGpuQueue extends EventEmitter {
       status: 'queued',
       attempts: 1, step: 'generate',
       progress: 0,
-      stage: request.mode === 'krea2-cutout' ? '等待立绘处理' : '排队等待显卡...',
+      stage: request.mode === 'krea2-sheet' ? '等待三视图排版' : request.mode === 'krea2-cutout' ? '等待立绘处理' : '排队等待显卡...',
       request: { ...request, prompt: request.prompt ?? '', batchCount },
       ...hardwareSnapshot(profile),
       logs: [
@@ -537,10 +548,13 @@ export class SingleGpuQueue extends EventEmitter {
     if (task.step === 'cutout') {
       request = {
         engine: 'krea2', mode: 'krea2-cutout', canvasPath: this.checkOriginal(task), sourceVersionId: task.version!.id,
-        prompt: request.prompt, characterId: request.characterId, characterName: request.characterName, cutout: request.cutout
+        prompt: request.prompt, characterId: request.characterId, characterName: request.characterName,
+        cutout: request.cutout, turnaround: request.turnaround
       }
     }
     const cutout = request.mode === 'krea2-cutout'
+    const sheet = request.mode === 'krea2-sheet'
+    const portraitTool = cutout || sheet
     const profile = request.memoryTierGb ? withMemoryTier(selected, getHardwareProfile('vram-' + request.memoryTierGb + 'g', selected.ramTierGb)) : selected
     const reviewing = !!task.request.aiReview && !task.request.dryRun
     const count = task.request.batchCount ?? 1
@@ -593,12 +607,12 @@ export class SingleGpuQueue extends EventEmitter {
     const krea = kreaResidentConfig(request, previous)
     const reusable = !!sameHardware && (resident === 'moss' ? canReuseMoss(request, previous) :
       resident === 'krea2' ? !!krea && residentManager.canReuseKrea2(krea) : resident === request.engine && !request.textEncoderFile)
-    if (!cutout && !request.dryRun && resident && (resident !== request.engine || request.accelerate8Gb || isMediaTool(request.mode) ||
+    if (!portraitTool && !request.dryRun && resident && (resident !== request.engine || request.accelerate8Gb || isMediaTool(request.mode) ||
         request.mode === 'tela-video-edit' || request.mode === 'tela-video' || request.refPaths?.length || !reusable)) {
       ctx.onLog(`[调度] 正在释放 ${resident} 常驻模型的显存…`)
       await residentManager.unloadAll('切换至 ' + request.engine)
       await new Promise((r) => setTimeout(r, 800))
-    } else if (!cutout && this.lastEngine && this.lastEngine !== request.engine) {
+    } else if (!portraitTool && this.lastEngine && this.lastEngine !== request.engine) {
       ctx.onLog(`[调度] 切换至 ${request.engine}，等待显存释放…`)
       await new Promise((r) => setTimeout(r, 1200))
     }
@@ -616,7 +630,7 @@ export class SingleGpuQueue extends EventEmitter {
     if (warning) ctx.onLog('[预检] ' + warning)
     signal.throwIfAborted()
     const engineInput = { ...request, prompt: renderPrompt(request) }
-    if (request.characterId && !cutout) {
+    if (request.characterId && !portraitTool) {
       const reference = path.join(tempDir, 'portrait-reference.png')
       await preparePortraitReference(request.refPaths![0], reference, signal)
       engineInput.refPaths = [reference]
@@ -627,15 +641,16 @@ export class SingleGpuQueue extends EventEmitter {
       }
       ctx.onLog('[立绘] 已按角色原图等比制作单人全身参考，四周留白。')
     }
-    if (cutout) {
-      task.stage = request.dryRun ? '正在检查立绘素材' : '正在提取透明立绘与蒙版'
+    if (portraitTool) {
+      task.stage = sheet ? '正在对齐三张立绘并排版' : request.dryRun ? '正在检查立绘素材' : '正在提取透明立绘与蒙版'
       this.emit('task', task)
     }
     const output = request.dryRun ? undefined : allocateVersionDir()
     if (output) ctx.outputDir = output.dir
     const started = Date.now()
-    const result = cutout ? await runCutout(ctx) : await ADAPTERS[request.engine].run({ ...ctx, request: engineInput })
-    if (!cutout && !request.dryRun) {
+    const result = sheet ? await runTurnaroundSheet(ctx) : cutout ? await runCutout(ctx)
+      : await ADAPTERS[request.engine].run({ ...ctx, request: engineInput })
+    if (!portraitTool && !request.dryRun) {
       this.lastEngine = request.engine
       this.lastProfile = appliedProfile
     }
@@ -660,7 +675,7 @@ export class SingleGpuQueue extends EventEmitter {
         id: dest.id, taskId: task.id, createdAt: new Date().toISOString(), engine: request.engine, mode: request.mode,
         mediaType: result.mediaType, filename, relativePath: path.relative(dest.root, fullPath).replace(/\\/g, '/'),
         fullPath, sizeBytes: fs.statSync(assertInsideRoot(file, output.dir)).size, durationMs: Date.now() - started,
-        sha256: request.refinePrompt || reviewing || (request.cutout && !cutout) ? crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') : undefined,
+        sha256: request.refinePrompt || reviewing || request.turnaround || (request.cutout && !cutout) ? crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') : undefined,
         prompt: request.prompt, ...artworkParams(request, result, i), sourceVersionId: request.sourceVersionId,
         ...hardwareSnapshot(selected), memoryDecision: decision, engineCommand: result.commandPreview
       }

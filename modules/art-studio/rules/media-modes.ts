@@ -1,5 +1,5 @@
 export const TASK_MODES = [
-  'krea2-txt2img', 'krea2-ref', 'krea2-control', 'krea2-upscale', 'krea2-cutout',
+  'krea2-txt2img', 'krea2-ref', 'krea2-control', 'krea2-upscale', 'krea2-cutout', 'krea2-sheet',
   'moss-txt2img', 'moss-img2img', 'moss-inpaint', 'moss-ref-edit',
   'tela-image', 'tela-video', 'tela-video-edit', 'tela-interpolate', 'tela-dub', 'tela-seedvr2', 'tela-upscale'
 ] as const
@@ -220,6 +220,7 @@ export interface PortraitRequest {
 }
 
 export const MEDIA_TOOLS = {
+  'krea2-sheet': { title: '角色三视图', asset: '', scale: 1, hint: '用已确认的正面、侧面、背面立绘排版。' },
   'krea2-cutout': { title: '透明立绘', asset: '', scale: 1, hint: '本机提取透明 PNG 和蒙版，保留原图。' },
   'krea2-upscale': { title: 'RealESRGAN Anime 6B · 4×', asset: 'realesrgan-anime-6b', scale: 4,
     hint: '适合立绘、插画和线稿。按原图宽高各放大 4 倍，另存为 PNG。' },
@@ -240,7 +241,7 @@ export function isMediaTool(mode: TaskMode): mode is keyof typeof MEDIA_TOOLS {
 }
 
 export function artworkLabel(item: { mode: TaskMode; engine: string }, includeMode = false) {
-  if (item.mode === 'krea2-cutout') return MEDIA_TOOLS[item.mode].title
+  if (item.mode === 'krea2-cutout' || item.mode === 'krea2-sheet') return MEDIA_TOOLS[item.mode].title
   return item.engine.toUpperCase() + (includeMode ? ' · ' + item.mode : '')
 }
 

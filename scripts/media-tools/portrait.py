@@ -38,9 +38,11 @@ def select_models(directory, method):
     return selected
 
 
-def read_image(path, *, mask=False):
+def read_image(path, *, mask=False, png_only=False):
     try:
         with Image.open(path, formats=['PNG', 'JPEG', 'WEBP', 'BMP']) as src:
+            if png_only and src.format != 'PNG':
+                raise ValueError('三视图需要已去背的透明 PNG。')
             if src.width * src.height > 8192 ** 2 or max(src.size) > 16384:
                 raise ValueError('图片超过 8192² 像素或单边超过 16384，请先缩小。')
             if getattr(src, 'is_animated', False):
@@ -246,7 +248,60 @@ def segment(image, models):
     return mask
 
 
+def sheet_figure(path):
+    import cv2
+    import numpy as np
+
+    image = read_image(path, png_only=True)
+    # Bound the connected-component map even for 8K inputs. Use it only to size the crop.
+    image.thumbnail((1664, 2496), Image.Resampling.BOX)
+    alpha = image.getchannel('A') if image.mode == 'RGBA' else None
+    if alpha is None or alpha.getextrema()[0] >= 8:
+        raise ValueError('三视图需要已去背的透明 PNG。')
+    _, _, stats, _ = cv2.connectedComponentsWithStats((np.asarray(alpha) >= 8).astype('uint8'))
+    parts = stats[1:]
+    if not len(parts):
+        raise ValueError('视图完全透明，无法排版。')
+    # Isolated specks should not set the baseline. Retain fine hair and wings attached to the figure.
+    parts = parts[parts[:, 4] >= max(2, parts[:, 4].max() // 5000)]
+    if not len(parts):
+        raise ValueError('未找到完整的人物轮廓。')
+    left, top = parts[:, :2].min(axis=0)
+    right, bottom = (parts[:, :2] + parts[:, 2:4]).max(axis=0)
+    return image.crop((left, top, right, bottom))
+
+
+def render_sheet(args):
+    if len(args.sheet) != 3:
+        raise ValueError('请按顺序提供正面、侧面、背面三张透明 PNG。')
+    if not args.output or args.output.suffix.lower() != '.png':
+        raise ValueError('请指定三视图的 PNG 输出位置。')
+    if args.reference or args.input or args.mask_in or args.mask_out or args.models or args.check or args.method != 'auto':
+        raise ValueError('三视图排版仅需正面、侧面、背面三张图和输出位置。')
+    if args.output.exists():
+        raise FileExistsError
+    figures = []
+    for label, path in zip(('正面', '侧面', '背面'), args.sheet):
+        try:
+            figures.append(sheet_figure(path))
+        except ValueError as error:
+            raise ValueError(f'{label}图无法使用。{error}') from error
+    height = min(1104, *(736 * im.height // im.width for im in figures))
+    if not height:
+        raise ValueError('人物轮廓过宽，请检查透明蒙版。')
+    sheet = Image.new('RGBA', (2496, 1248))
+    for i, figure in enumerate(figures):
+        width = max(1, round(figure.width * height / figure.height))
+        cell = figure.resize((width, height), Image.Resampling.LANCZOS)
+        sheet.alpha_composite(cell, (i * 832 + (832 - width) // 2, (1248 - height) // 2))
+    with args.output.open('xb') as out:
+        sheet.save(out, 'PNG')
+    return dict(method='sheet', width=sheet.width, height=sheet.height)
+
+
 def run(args):
+    if args.sheet is not None:
+        return render_sheet(args)
     if args.reference and args.mask_in:
         raise ValueError('角色参考图不能同时传入修正蒙版。')
     if not args.input and (args.reference or args.mask_in or not args.check):
@@ -319,6 +374,7 @@ class PortraitArguments(argparse.ArgumentParser):
 
 def main(argv=None):
     parser = PortraitArguments(allow_abbrev=False)
+    parser.add_argument('--sheet', type=Path, nargs='*', metavar='VIEW', help='FRONT SIDE BACK')
     parser.add_argument('--input', type=Path)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--mask-in', type=Path)

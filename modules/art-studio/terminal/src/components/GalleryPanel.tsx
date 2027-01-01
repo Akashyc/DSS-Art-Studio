@@ -327,7 +327,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
 
     return base
       .filter((item) => {
-        if (engineFilter !== 'all' && (item.portrait || item.engine !== engineFilter)) return false
+        if (engineFilter !== 'all' && (item.portrait || item.mode === 'krea2-sheet' || item.engine !== engineFilter)) return false
         if (mediaFilter !== 'all' && item.mediaType !== mediaFilter) return false
         if (!q) return true
         return (
@@ -986,6 +986,12 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
             <div key={colIdx} className="masonry-col">
               {col.map((item) => {
                 const mediaUrl = `/files/outputs/${item.relativePath}`
+                const sheet = item.mode === 'krea2-sheet'
+                const preview = () => onPreviewImage({
+                  url: mediaUrl, title: `${artworkLabel(item, true)} · ${item.id}`, prompt: item.prompt, downloadName: item.filename
+                }, filteredItems)
+                const actionLabel = sheet ? '查看三视图' : item.portrait ? '查看立绘' : item.replay === 'resolved' ? '复现配方' : '仅复用配置'
+                const openItem = sheet ? preview : () => onReplay(item)
                 const thumbUrl = `/files/thumbs/${item.id}.webp`
                 const isSelected = selectedIds.includes(item.id)
                 const isFav = favSet.has(item.id)
@@ -1009,17 +1015,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                               img.src = mediaUrl
                             }
                           }}
-                          onClick={() =>
-                            onPreviewImage(
-                              {
-                                url: mediaUrl,
-                                title: `${artworkLabel(item, true)} · ${item.id}`,
-                                prompt: item.prompt,
-                                downloadName: item.filename
-                              },
-                              filteredItems
-                            )
-                          }
+                          onClick={preview}
                         />
                       ) : (
                         <video src={mediaUrl} controls playsInline preload="metadata" />
@@ -1094,10 +1090,10 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                                 className="tile-quick-btn"
                                 onClick={(e) => {
                                   e.stopPropagation()
-                                  onReplay(item)
+                                  openItem()
                                 }}
                               >
-                                {item.portrait ? '查看立绘' : item.replay === 'resolved' ? '复现配方' : '仅复用配置'}
+                                {actionLabel}
                               </button>
                             </div>
                           </div>
@@ -1115,10 +1111,10 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                           className="tile-popover-item"
                           onClick={() => {
                             setOpenMenuId(null)
-                            onReplay(item)
+                            openItem()
                           }}
                         >
-                          <span>🧪 {item.portrait ? '查看立绘' : item.replay === 'resolved' ? '复现配方' : '仅复用配置'}</span>
+                          <span>🧪 {actionLabel}</span>
                         </button>
                         <button
                           type="button"
@@ -1159,7 +1155,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                         <div className="tile-popover-sep" />
                         {item.mediaType === 'image' && (
                           <>
-                            {!item.portrait && !protectedSet.has(item.id) && (
+                            {!item.portrait && !sheet && !protectedSet.has(item.id) && (
                               <button type="button" className="tile-popover-item" onClick={() => {
                                 setOpenMenuId(null)
                                 onChain({ engine: 'krea2', mode: 'krea2-cutout', filePath: item.fullPath,

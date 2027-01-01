@@ -377,7 +377,7 @@ export function scanLocalModels(engine: EngineId): EngineLocalModels {
   }
 }
 
-export const drawingFeatures = { kreaIdentity: true, accelerate8Gb: true, autoMemory: true, mossResident: true, aiReview: true, nvfp4: true, hardwareProfiles: true, agentStyle: true, portrait: true }
+export const drawingFeatures = { kreaIdentity: true, accelerate8Gb: true, autoMemory: true, mossResident: true, aiReview: true, nvfp4: true, hardwareProfiles: true, agentStyle: true, portrait: true, turnaround: true }
 
 export async function getFullAssetInventory() {
   const profile = loadActiveHardwareProfile()

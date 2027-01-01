@@ -4,6 +4,7 @@ import type { ArtworkVersion, AssetInventoryResponse, CharacterProfile, CutoutMe
 import { CharacterEditor } from './CharacterEditor'
 import { RefCropModal } from './RefCropModal'
 import { PortraitMaskEditor } from './PortraitMaskEditor'
+import { TurnaroundPanel } from './TurnaroundPanel'
 import './portrait.css'
 
 export interface PortraitSource {
@@ -30,7 +31,7 @@ export function PortraitPanel({ inventory, tasks, incoming, onToast }: Props) {
   const [selected, setSelected] = useState('')
   const [editing, setEditing] = useState<CharacterProfile | 'new'>()
   const [source, setSource] = useState(incoming)
-  const [operation, setOperation] = useState<PortraitRequest['operation']>('extract')
+  const [operation, setOperation] = useState<PortraitRequest['operation'] | 'turnaround'>('extract')
   const [prompt, setPrompt] = useState('')
   const [method, setMethod] = useState<CutoutMethod>('auto')
   const [tools, setTools] = useState<Awaited<ReturnType<typeof api.portraitStatus>>>()
@@ -53,6 +54,7 @@ export function PortraitPanel({ inventory, tasks, incoming, onToast }: Props) {
   const maskUrl = result && outputUrl(result.id, 'mask.png')
   const resultUrl = result && outputUrl(result.id, result.filename)
   const generate = operation === 'generate'
+  const turn = operation === 'turnaround'
   const locked = busy || !!pending
   const downloads = inventory?.downloads.filter(d => d.assetId.startsWith('portrait-')) || []
   const installed = downloads.filter(d => d.status === 'completed').length
@@ -79,7 +81,7 @@ export function PortraitPanel({ inventory, tasks, incoming, onToast }: Props) {
     setError('')
     setFix(false)
     setPrompt('')
-    setOperation('extract')
+    if (!profile || !turn) setOperation('extract')
     setEditing(undefined)
   }
 
@@ -96,6 +98,7 @@ export function PortraitPanel({ inventory, tasks, incoming, onToast }: Props) {
   }
 
   async function submit(mask?: File) {
+    if (turn) return
     setBusy(true)
     setError('')
     try {
@@ -146,7 +149,7 @@ export function PortraitPanel({ inventory, tasks, incoming, onToast }: Props) {
       </button>)}
     </div>
 
-    <div className="portrait-content">
+    <div className={'portrait-content' + (turn ? ' portrait-turnaround' : '')}>
       <div className="portrait-settings">
         <div className="portrait-heading">
           <h3 className="card-title">{current?.name || (source?.sourceVersionId ? '作品原稿' : '原图去背')}</h3>
@@ -154,16 +157,20 @@ export function PortraitPanel({ inventory, tasks, incoming, onToast }: Props) {
           {source && <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setCrop(true)}>裁选人物</button>}
         </div>
         {current && <div className="seg-control" role="group" aria-label="制作方式">
-          <button type="button" aria-pressed={!generate} className={'seg-btn' + (!generate ? ' active' : '')}
+          <button type="button" aria-pressed={operation === 'extract'} className={'seg-btn' + (operation === 'extract' ? ' active' : '')}
             onClick={() => setOperation('extract')}>原图去背</button>
           <button type="button" aria-pressed={generate} className={'seg-btn' + (generate ? ' active' : '')}
             onClick={() => setOperation('generate')}>按角色重绘</button>
+          <button type="button" aria-pressed={turn} className={'seg-btn' + (turn ? ' active' : '')}
+            onClick={() => setOperation('turnaround')}>三视图</button>
         </div>}
         {current && !current.portraitPath ? <p className="card-sub">请编辑档案，从人设图裁出一张单人全身图。</p> :
-          current && generate ? <>
-            <label htmlFor="portrait-pose">动作与表情</label>
-            <textarea id="portrait-pose" rows={3} className="textarea" value={prompt} onChange={e => setPrompt(e.target.value)}
-              placeholder="留空为正面自然站姿，或写下想要的动作。" />
+          current && (generate || turn) ? <>
+            {generate && <>
+              <label htmlFor="portrait-pose">动作与表情</label>
+              <textarea id="portrait-pose" rows={3} className="textarea" value={prompt} onChange={e => setPrompt(e.target.value)}
+                placeholder="留空为正面自然站姿，或写下想要的动作。" />
+            </>}
             <p className="card-sub">{current.engine === 'krea2' ? 'Krea2 身份编辑' : 'MOSS 参考编辑'} · 832 × 1248 · 保留原稿
               {current.loras.map(l => <span className="portrait-lora" key={l.file}>{l.file.split('/').pop()?.replace(/\.safetensors$/i, '')} × {l.strength}</span>)}
               {current.triggerWords && <span className="portrait-lora">{current.triggerWords}</span>}
@@ -191,13 +198,16 @@ export function PortraitPanel({ inventory, tasks, incoming, onToast }: Props) {
           })}
           <button type="button" className="btn btn-sm btn-ghost" onClick={() => void api.portraitStatus().then(setTools, e => setError(errorText(e)))}>重新检查</button>
         </div>}
-        <button className="btn btn-primary" type="button" disabled={submitDisabled} onClick={() => void submit()}>
-          {busy ? '正在提交…' : pending ? task.stage : generate ? '重绘并生成透明立绘' : '生成透明立绘'}
-        </button>
-        {task?.error && <p role="alert">{task.error}</p>}
-        {task?.step === 'cutout' && task.version && <p className="card-sub">原稿已入库。去背失败时可在队列里直接重试去背。</p>}
+        {!turn && <>
+          <button className="btn btn-primary" type="button" disabled={submitDisabled} onClick={() => void submit()}>
+            {busy ? '正在提交…' : pending ? task.stage : generate ? '重绘并生成透明立绘' : '生成透明立绘'}
+          </button>
+          {task?.error && <p role="alert">{task.error}</p>}
+          {task?.step === 'cutout' && task.version && <p className="card-sub">原稿已入库。去背失败时可在队列里直接重试去背。</p>}
+        </>}
       </div>
-      <div className="portrait-preview">
+      {turn && current ? <TurnaroundPanel key={current.id} profile={current} method={method} ready={!!ready}
+        toolsReady={!!tools?.runtime} tasks={tasks} onToast={onToast} /> : <div className="portrait-preview">
         <div className="portrait-heading">
           <strong>{result ? '透明立绘' : '原图'}</strong>
           <div className="seg-control" role="group" aria-label="预览底色">
@@ -219,7 +229,7 @@ export function PortraitPanel({ inventory, tasks, incoming, onToast }: Props) {
           <a className="btn btn-sm" href={maskUrl} download={result.id + '-mask.png'}>下载蒙版</a>
           <button type="button" className="btn btn-sm" disabled={locked} onClick={() => setFix(true)}>修正蒙版</button>
         </div>}
-      </div>
+      </div>}
     </div>
     {error && <p role="alert">{error}</p>}
     {editing && <CharacterEditor profile={editing === 'new' ? undefined : editing} inventory={inventory}

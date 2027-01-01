@@ -1,5 +1,6 @@
 import React from 'react'
 import { api } from '../api'
+import { TURN_LABELS } from '../../../rules/turnaround'
 import { artworkLabel, mediaTitle } from '../../../rules/media-modes'
 import type { StudioTask } from '../types'
 import type { LightboxImage } from './ImageLightbox'
@@ -120,6 +121,7 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
                 <div className="task-head">
                   <div className="task-title-wrap">
                     <div className="task-title">
+                      {t.request.turnaround && t.request.turnaround.view !== 'sheet' && TURN_LABELS[t.request.turnaround.view] + ' · '}
                       {t.request.cutout
                         ? (t.request.characterName || '立绘') + ' · ' + (t.request.mode === 'krea2-cutout' ? '透明去背' : t.request.engine.toUpperCase() + ' 重绘与去背')
                         : mediaTitle(t.request.mode, t.request.controlType) || (t.request.refinePrompt ? 'Krea2 → MOSS 精修' : t.request.engine.toUpperCase() + ' · ' + t.request.mode)}
@@ -143,7 +145,7 @@ export const TaskQueueSidebar: React.FC<TaskQueueSidebarProps> = ({
                           onToast(String(error))
                         }
                       }}>
-                        重试{{ generate: t.request.mode === 'krea2-cutout' ? '去背' : '生成', cutout: '去背', refine: '精修', review: '审图', verify: '核验', save: '入库' }[t.step]}
+                        重试{{ generate: t.request.mode === 'krea2-sheet' ? '排版' : t.request.mode === 'krea2-cutout' ? '去背' : '生成', cutout: '去背', refine: '精修', review: '审图', verify: '核验', save: '入库' }[t.step]}
                       </button>
                     )}
                     {(t.status === 'queued' || t.status === 'running') && (

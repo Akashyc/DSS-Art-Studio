@@ -1,6 +1,12 @@
 export type EngineId = 'krea2' | 'moss' | 'tela'
 
 import type { TaskMode } from '../../rules/validator'
+import type { TurnaroundTag, TurnaroundSet as Views } from '../../rules/turnaround'
+export type { TurnView, TurnaroundRequest } from '../../rules/turnaround'
+export type TurnaroundTask = Pick<StudioTask, 'id' | 'status' | 'progress' | 'stage' | 'step' | 'error'> & {
+  version?: Pick<ArtworkVersion, 'id' | 'relativePath'>
+}
+export type TurnaroundSet = Views<TurnaroundTask>
 export type { CharacterProfile } from '../../execution/characters'
 export type { PortraitRequest, CutoutMethod } from '../../rules/media-modes'
 export type { TaskMode, ControlType } from '../../rules/validator'
@@ -174,7 +180,7 @@ export interface AssetInventoryResponse {
   ramTierGb?: number | null
   ramGb?: number
   installation?: { engines: string[]; models: string[]; common: string[] }
-  drawingFeatures?: { portrait?: boolean; kreaIdentity?: boolean; accelerate8Gb?: boolean; autoMemory?: boolean; aiReview?: boolean; nvfp4?: boolean; mossResident?: boolean; hardwareProfiles?: boolean }
+  drawingFeatures?: { turnaround?: boolean; portrait?: boolean; kreaIdentity?: boolean; accelerate8Gb?: boolean; autoMemory?: boolean; aiReview?: boolean; nvfp4?: boolean; mossResident?: boolean; hardwareProfiles?: boolean }
   review?: { ready: boolean; missing: string[] }
   catalog: AssetStatus[]
   presets: PresetStatus[]
@@ -289,7 +295,7 @@ export interface StudioTask {
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'unavailable'
   progress?: number
   stage?: string
-  request: Record<string, unknown> & { engine: EngineId; mode: TaskMode; prompt: string; dryRun?: boolean }
+  request: Record<string, unknown> & { engine: EngineId; mode: TaskMode; prompt: string; dryRun?: boolean; turnaround?: TurnaroundTag }
   hardwareProfileId: string
   ramTierGb?: number | null
   ramGb?: number

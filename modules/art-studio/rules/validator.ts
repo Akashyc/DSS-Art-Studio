@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DATA_ROOT, ENGINE_DIRS, MODEL_DIRS, RUNTIME_ROOT, type EngineId } from '../config.js'
 import type { HardwareProfile } from './hardware.js'
+import { TURN_VIEWS, type TurnaroundTag } from './turnaround.js'
 import { CONTROL_LABELS, REF_ROLES, CUTOUT_METHODS, type CutoutMethod, accelerationIssue, controlConflict, h3FrameCount, isKreaReferenceLora, isMediaTool, isMossEditLora, isReviewMode, kreaIdentityEdit, nvfp4Issue, referenceNumbers, type ReferenceRole, TASK_MODES, type TaskMode, type ControlType } from './media-modes.js'
 
 export class ValidationError extends Error {
@@ -96,6 +97,7 @@ export interface GenerationRequest {
   engine: EngineId
   mode: TaskMode
   characterId?: string
+  turnaround?: TurnaroundTag
   characterName?: string
   cutout?: CutoutMethod
   maskBaseId?: string
@@ -214,7 +216,24 @@ export function validateGenerationRequest(req: GenerationRequest, profile: Hardw
       throw new ValidationError('提示词包含图号，请把原图放第一位、人设图放第二位，并核对图号。')
     }
   }
-  if (req.cutout !== undefined || req.mode === 'krea2-cutout' || req.characterId !== undefined) {
+  const turn = req.turnaround
+  if (turn !== undefined || req.mode === 'krea2-sheet') {
+    if (!turn || !req.characterId || typeof turn.id !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(turn.id) ||
+        typeof turn.updatedAt !== 'string' || !Number.isFinite(Date.parse(turn.updatedAt)) || req.dryRun) {
+      throw new ValidationError('请从角色档案提交三视图任务。')
+    }
+    if (req.mode === 'krea2-sheet') {
+      const ids = turn.inputs
+      if (turn.view !== 'sheet' || !Array.isArray(ids) || ids.length !== 3 || new Set(ids).size !== 3 ||
+          ids.some(id => typeof id !== 'string' || !/^art-\d{14}-[0-9a-f]{6}$/.test(id)) ||
+          req.cutout || req.aiReview || req.refinePrompt || (req.batchCount ?? 1) !== 1) {
+        throw new ValidationError('请先确认同一组的正面、侧面和背面立绘。')
+      }
+    } else if (turn.view === 'sheet' || !TURN_VIEWS.includes(turn.view) || turn.inputs || !req.cutout) {
+      throw new ValidationError('三视图任务缺少有效的视角或去背方式。')
+    }
+  }
+  if (req.mode !== 'krea2-sheet' && (req.cutout !== undefined || req.mode === 'krea2-cutout' || req.characterId !== undefined)) {
     if (!req.cutout || !CUTOUT_METHODS.includes(req.cutout) || (req.batchCount ?? 1) !== 1 || req.aiReview || req.refinePrompt !== undefined) {
       throw new ValidationError('透明立绘需选择一种去背方式，每次制作单张，不与审图或精修串联。')
     }
@@ -337,6 +356,7 @@ export function validateGenerationRequest(req: GenerationRequest, profile: Hardw
     }
     return
   }
+  if (req.mode === 'krea2-sheet') return
   if (req.mode === 'krea2-cutout') {
     if (typeof req.canvasPath !== 'string' || !/\.(png|jpe?g|webp|bmp)$/i.test(req.canvasPath)) {
       throw new ValidationError('透明立绘需要一张 PNG、JPEG、WebP 或 BMP 原图。')

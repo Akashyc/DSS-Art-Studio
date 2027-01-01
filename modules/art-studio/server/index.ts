@@ -41,6 +41,8 @@ import {
   toggleFavoriteLora,
   type StudioRecipe
 } from '../execution/recipes.js'
+import { submitTurnaround, turnaroundPreview } from '../execution/turnaround.js'
+import type { TurnaroundRequest } from '../rules/turnaround.js'
 import { taskQueue } from '../execution/queue.js'
 import { loadResidentSettings, residentManager, saveResidentSettings } from '../execution/resident.js'
 import { sampleSystemResources } from '../execution/resources.js'
@@ -472,6 +474,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'DELETE' && pathname.startsWith('/api/characters/')) {
       return sendJson(res, 200, { ok: deleteCharacter(pathname.slice('/api/characters/'.length)) })
     }
+    if (req.method === 'GET' && pathname === '/api/turnarounds') {
+      return sendJson(res, 200, turnaroundPreview(taskQueue.turnaround(url.searchParams.get('characterId') || '')))
+    }
+    if (req.method === 'POST' && pathname === '/api/turnarounds') {
+      return sendJson(res, 200, turnaroundPreview(submitTurnaround(taskQueue, await readJsonBody<TurnaroundRequest>(req))))
+    }
     if (req.method === 'GET' && pathname === '/api/portraits/status') return sendJson(res, 200, await portraitStatus())
     if (req.method === 'POST' && pathname === '/api/portraits') {
       const body = await readJsonBody<PortraitRequest>(req)
@@ -489,6 +497,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && pathname === '/api/tasks') {
       const body = await readJsonBody<GenerationRequest>(req)
+      if (body.turnaround !== undefined || body.mode === 'krea2-sheet') throw new Error('请从角色档案提交三视图任务。')
       if (body.characterId !== undefined || body.cutout !== undefined || body.mode === 'krea2-cutout') {
         throw new Error('请从角色立绘入口创建任务，核对原图和角色档案。')
       }

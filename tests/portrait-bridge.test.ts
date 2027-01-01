@@ -155,6 +155,17 @@ it('本机媒体工具与桥接联调，只在隔离目录处理三像素样本'
   await preparePortraitReference(input, path.join(temp, '本机参考.png'), signal)
 })
 
+const resources = {
+  cpuCores: 8, ramTotalGiB: 64, ramFreeGiB: 32, ramUsedGiB: 32, commitFreeGiB: 30, diskFreeGiB: 60,
+  gpuAvailable: true, gpuName: 'test', vramTotalMiB: 8192, vramFreeMiB: 7168, vramUsedMiB: 1024,
+  gpuUtilPercent: 0, sampledAt: 'test'
+}
+const wait = async (queue: import('../modules/art-studio/execution/queue.js').SingleGpuQueue, id: string) => {
+  const task = queue.get(id)!
+  while (task.status === 'queued' || task.status === 'running') await once(queue, 'task')
+  return task
+}
+
 it('重绘后去背失败可在重启后续做，保留原稿、提交时的角色与权重，修正不重新合成底色', async t => {
   fixtures()
   const { MODEL_DIRS } = await import('../modules/art-studio/config.js')
@@ -186,16 +197,6 @@ it('重绘后去背失败可在重启后续做，保留原稿、提交时的角�
     pngHeader(outputPath, 3, 1)
     return { outputPath, mediaType: 'image', commandPreview: 'test', applied: { seed: request.seed } }
   })
-  const resources = {
-    cpuCores: 8, ramTotalGiB: 64, ramFreeGiB: 32, ramUsedGiB: 32, commitFreeGiB: 30, diskFreeGiB: 60,
-    gpuAvailable: true, gpuName: 'test', vramTotalMiB: 8192, vramFreeMiB: 7168, vramUsedMiB: 1024,
-    gpuUtilPercent: 0, sampledAt: 'test'
-  }
-  const wait = async (queue: InstanceType<typeof SingleGpuQueue>, id: string) => {
-    const task = queue.get(id)!
-    while (task.status === 'queued' || task.status === 'running') await once(queue, 'task')
-    return task
-  }
   const queue = new SingleGpuQueue(async () => resources)
   const blank = { width: 0, height: 0, opaque: 0, transparent: 0, partial: 0 }
   respond = args => {
@@ -232,4 +233,104 @@ it('重绘后去背失败可在重启后续做，保留原稿、提交时的角�
   assert.equal(updated.version?.sourceVersionId, first.version.id)
   assert.notEqual(updated.version?.id, final.version!.id)
   assert.equal(engine.mock.callCount(), 1)
+})
+
+it('三视图逐张入库，重启后仅重做侧面，确认当前三张后排版', async t => {
+  fixtures()
+  const { MODEL_DIRS } = await import('../modules/art-studio/config.js')
+  const { KREA_IDENTITY } = await import('../modules/art-studio/rules/media-modes.js')
+  const { saveCharacter } = await import('../modules/art-studio/execution/characters.js')
+  const { krea2Adapter } = await import('../modules/art-studio/execution/engines/krea2.js')
+  const { SingleGpuQueue } = await import('../modules/art-studio/execution/queue.js')
+  const { submitTurnaround, turnaroundPreview } = await import('../modules/art-studio/execution/turnaround.js')
+  const { TURN_VIEWS } = await import('../modules/art-studio/rules/turnaround.js')
+  const identity = path.join(MODEL_DIRS.krea2, 'loras', KREA_IDENTITY)
+  fs.mkdirSync(path.dirname(identity), { recursive: true })
+  fs.writeFileSync(identity, 'identity')
+  const profile = saveCharacter({ name: '岚 · 三视图', engine: 'krea2', portraitPath: source })
+  const start = { characterId: profile.id, updatedAt: profile.updatedAt, action: 'start', method: 'auto' } as const
+  const order: string[] = []
+  const layouts: string[][] = []
+  let failSide = true
+  t.mock.method(krea2Adapter, 'run', async ({ request, outputDir }: import('../modules/art-studio/execution/engines/types.js').EngineRunContext) => {
+    const view = request.turnaround!.view
+    order.push(view)
+    assert.equal(request.characterName, profile.name)
+    assert.equal(request.loras?.[0].file, KREA_IDENTITY)
+    if (view === 'side' && failSide) throw new Error('侧面中断')
+    const outputPath = path.join(outputDir, 'raw.png')
+    pngHeader(outputPath, 3, 1)
+    return { outputPath, mediaType: 'image', commandPreview: 'test' }
+  })
+  respond = args => {
+    const output = args[args.indexOf('--output') + 1]
+    if (args[0] === '--check') return JSON.stringify({ method: 'anime', width: 0, height: 0, transparent: 0, partial: 0, opaque: 0 })
+    if (args[0] === '--reference') {
+      pngHeader(output, 832, 1248)
+      return JSON.stringify({ ...stats, method: 'reference', width: 832, height: 1248, transparent: 0, partial: 0, opaque: 832 * 1248 })
+    }
+    if (args[0] === '--sheet') {
+      layouts.push(args.slice(1, 4))
+      pngHeader(output, 2496, 1248)
+      return JSON.stringify({ method: 'sheet', width: 2496, height: 1248 })
+    }
+    pngHeader(output, 3, 1)
+    pngHeader(args[args.indexOf('--mask-out') + 1], 3, 1)
+    return JSON.stringify({ ...stats, method: 'anime' })
+  }
+  const queue = new SingleGpuQueue(async () => resources)
+  assert.throws(() => submitTurnaround(queue, { ...start, updatedAt: '' }), /档案已更新/)
+  const group = submitTurnaround(queue, start)
+  assert.throws(() => submitTurnaround(queue, start), /制作中/)
+  assert.equal(new Set(TURN_VIEWS.map(view => group.views[view]!.request.seed)).size, 1)
+  const back = await wait(queue, group.views.back!.id)
+  assert.equal(back.status, 'completed', back.error)
+  assert.deepEqual(order, TURN_VIEWS)
+  assert.equal(group.views.side!.status, 'failed')
+  assert.deepEqual(layouts, [])
+  const restored = new SingleGpuQueue(async () => resources)
+  const run = (body: import('../modules/art-studio/rules/turnaround.js').TurnaroundRequest) => submitTurnaround(restored, body)
+  const target = { characterId: profile.id, groupId: group.id }
+  const confirm = (versionIds: string[]) => run({ action: 'confirm', ...target, versionIds })
+  assert.throws(() => confirm([]), /重新确认/)
+  failSide = false
+  const old = await wait(restored, restored.retry(group.views.side!.id).id)
+  assert.equal(old.status, 'completed', old.error)
+  const previous = restored.turnaround(profile.id)!
+  const oldIds = TURN_VIEWS.map(view => previous.views[view]!.version!.id)
+  saveCharacter({ ...profile, name: '新档案' })
+  const redo = { action: 'redo', ...target, view: 'side', taskId: old.id } as const
+  const next = run(redo)
+  assert.throws(() => run(redo), /视角已更新/)
+  const side = await wait(restored, next.views.side!.id)
+  assert.equal(side.status, 'completed', side.error)
+  assert.ok(fs.existsSync(old.version!.fullPath))
+  const ids = TURN_VIEWS.map(view => next.views[view]!.version!.id)
+  assert.notEqual(ids[1], oldIds[1])
+  assert.deepEqual(ids, [oldIds[0], side.version!.id, oldIds[2]])
+  assert.throws(() => confirm(oldIds), /重新确认/)
+  assert.throws(() => confirm([...ids].reverse()), /重新确认/)
+  assert.deepEqual(layouts, [])
+  const { SETTINGS_ROOT } = await import('../modules/art-studio/config.js')
+  const albums = path.join(SETTINGS_ROOT, 'albums.json')
+  fs.writeFileSync(albums, JSON.stringify([{ id: 'private', name: '隐藏', hidden: true, locked: false, artworkIds: [ids[1]] }]))
+  const preview = turnaroundPreview(next)!
+  assert.equal(preview.views.front?.version?.id, ids[0])
+  assert.equal(preview.views.side?.status, 'unavailable')
+  assert.ok(!JSON.stringify(preview).includes(ids[1]))
+  assert.throws(() => confirm(ids), /隐藏或锁定/)
+  fs.writeFileSync(albums, '[]')
+  const sheet = await wait(restored, confirm(ids).sheet!.id)
+  assert.equal(sheet.status, 'completed', sheet.error)
+  assert.deepEqual(sheet.version?.output, { width: 2496, height: 1248 })
+  assert.equal(confirm(ids).sheet!.id, sheet.id)
+  assert.deepEqual(layouts, [TURN_VIEWS.map(view => next.views[view]!.version!.fullPath)])
+  assert.deepEqual(order, ['front', 'side', 'back', 'side', 'side'])
+  const newer = run({ ...redo, taskId: side.id })
+  assert.equal(newer.sheet, undefined)
+  assert.throws(() => confirm(ids), /重新确认/)
+  assert.equal((await wait(restored, newer.views.side!.id)).status, 'completed')
+  fs.appendFileSync(newer.views.side!.version!.fullPath, 'changed')
+  assert.throws(() => confirm(TURN_VIEWS.map(view => newer.views[view]!.version!.id)), /图片已改变/)
+  assert.equal(layouts.length, 1)
 })

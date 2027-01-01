@@ -235,28 +235,37 @@ it('重绘后去背失败可在重启后续做，保留原稿、提交时的角�
   assert.equal(engine.mock.callCount(), 1)
 })
 
-it('三视图逐张入库，重启后仅重做侧面，确认当前三张后排版', async t => {
+for (const engine of ['moss', 'krea2'] as const) it(engine + ' 三视图逐张入库，重启后仅重做侧面，确认当前三张后排版', async t => {
   fixtures()
   const { MODEL_DIRS } = await import('../modules/art-studio/config.js')
-  const { KREA_IDENTITY } = await import('../modules/art-studio/rules/media-modes.js')
+  const { KREA_IDENTITY, MOSS_EDIT_LORA } = await import('../modules/art-studio/rules/media-modes.js')
   const { saveCharacter } = await import('../modules/art-studio/execution/characters.js')
   const { krea2Adapter } = await import('../modules/art-studio/execution/engines/krea2.js')
+  const { mossAdapter } = await import('../modules/art-studio/execution/engines/moss.js')
   const { SingleGpuQueue } = await import('../modules/art-studio/execution/queue.js')
   const { submitTurnaround, turnaroundPreview } = await import('../modules/art-studio/execution/turnaround.js')
   const { TURN_VIEWS } = await import('../modules/art-studio/rules/turnaround.js')
-  const identity = path.join(MODEL_DIRS.krea2, 'loras', KREA_IDENTITY)
+  const weight = engine === 'krea2' ? KREA_IDENTITY : MOSS_EDIT_LORA
+  const identity = path.join(MODEL_DIRS[engine], 'loras', weight)
   fs.mkdirSync(path.dirname(identity), { recursive: true })
   fs.writeFileSync(identity, 'identity')
-  const profile = saveCharacter({ name: '岚 · 三视图', engine: 'krea2', portraitPath: source })
+  const profile = saveCharacter({ name: '岚 · 三视图', engine, portraitPath: source })
   const start = { characterId: profile.id, updatedAt: profile.updatedAt, action: 'start', method: 'auto' } as const
   const order: string[] = []
   const layouts: string[][] = []
   let failSide = true
-  t.mock.method(krea2Adapter, 'run', async ({ request, outputDir }: import('../modules/art-studio/execution/engines/types.js').EngineRunContext) => {
+  t.mock.method(engine === 'krea2' ? krea2Adapter : mossAdapter, 'run', async ({ request, outputDir, onLog, taskId }: import('../modules/art-studio/execution/engines/types.js').EngineRunContext) => {
     const view = request.turnaround!.view
     order.push(view)
     assert.equal(request.characterName, profile.name)
-    assert.equal(request.loras?.[0].file, KREA_IDENTITY)
+    assert.equal(request.loras?.[0].file, weight)
+    if (engine === 'moss' && view === 'front') {
+      onLog('VAE: untiled decode.')
+      assert.equal(queue.get(taskId)?.progress, 15)
+      onLog('step 7/20  3.11 s/step')
+      assert.equal(queue.get(taskId)?.progress, 44)
+      assert.match(queue.get(taskId)!.stage, /MOSS.*7\/20/)
+    }
     if (view === 'side' && failSide) throw new Error('侧面中断')
     const outputPath = path.join(outputDir, 'raw.png')
     pngHeader(outputPath, 3, 1)

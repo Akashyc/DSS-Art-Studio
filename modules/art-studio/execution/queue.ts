@@ -570,13 +570,15 @@ export class SingleGpuQueue extends EventEmitter {
       onLog: (line) => {
         task.logs.push(line)
         if (task.logs.length > 300) task.logs.shift()
-        if (request.mode === 'krea2-ref' && request.cutout && !request.dryRun) {
-          // DGL 加载 VAE 和分段合并 LoRA 时也会打印百分比，只有采样条的分母等于本次步数。
-          const step = /\|\s*(\d+)\/(\d+)\s*-\s*[\d.]+\s*(?:s\/it|it\/s)/.exec(line)
+        if (request.cutout && !request.dryRun && (request.mode === 'krea2-ref' || request.mode === 'moss-ref-edit')) {
+          // MOSS 的启动配置也有 “VAE: untiled decode”，DGL 加载权重时也有百分比。只认实际采样行。
+          const krea = request.mode === 'krea2-ref'
+          const step = krea ? /\|\s*(\d+)\/(\d+)\s*-\s*[\d.]+\s*(?:s\/it|it\/s)/.exec(line)
+            : /^\s*step\s+(\d+)\/(\d+)\b/i.exec(line)
           if (!step || Number(step[2]) !== request.steps || Number(step[1]) > request.steps) return
           const n = Number(step[1])
           task.progress = Math.max(task.progress, 20 + Math.round(68 * n / request.steps))
-          task.stage = n === request.steps ? 'Krea2 正在解码原稿' : 'Krea2 正在重绘立绘（' + n + '/' + request.steps + '）'
+          task.stage = (krea ? 'Krea2' : 'MOSS') + (n === request.steps ? ' 正在解码原稿' : ' 正在重绘立绘（' + n + '/' + request.steps + '）')
           this.emit('task', task)
           return
         }
@@ -634,9 +636,9 @@ export class SingleGpuQueue extends EventEmitter {
       const reference = path.join(tempDir, 'portrait-reference.png')
       await preparePortraitReference(request.refPaths![0], reference, signal)
       engineInput.refPaths = [reference]
-      if (request.engine === 'krea2' && !request.dryRun) {
+      if (!request.dryRun) {
         task.progress = 15
-        task.stage = 'Krea2 正在加载权重与编码参考图'
+        task.stage = (request.engine === 'krea2' ? 'Krea2' : 'MOSS') + ' 正在加载权重与编码参考图'
         this.emit('task', task)
       }
       ctx.onLog('[立绘] 已按角色原图等比制作单人全身参考，四周留白。')

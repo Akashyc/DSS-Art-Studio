@@ -1,5 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react'
 
+import { TerminalButton } from '../nexus'
+import { PanelOverlay } from './PanelOverlay'
+
 export interface LightboxImage {
   url: string
   title?: string
@@ -27,29 +30,13 @@ export const ImageLightbox: React.FC<{
   }
 
   useEffect(() => {
-    setScale(1)
-    setOffset({ x: 0, y: 0 })
+    resetView()
+    dragStartRef.current = null
+    didDragRef.current = false
     setDragging(false)
     setShowPrompt(false)
     setCopied(false)
-    if (!image) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-      if (e.key === 'ArrowLeft' && onPrev) onPrev()
-      if (e.key === 'ArrowRight' && onNext) onNext()
-      if (e.key === '+' || e.key === '=') setScale((s) => Math.min(5, Number((s + 0.25).toFixed(2))))
-      if (e.key === '-') {
-        setScale((s) => {
-          const next = Math.max(0.25, Number((s - 0.25).toFixed(2)))
-          if (next <= 1) setOffset({ x: 0, y: 0 })
-          return next
-        })
-      }
-      if (e.key === '0') resetView()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [image, onClose, onPrev, onNext])
+  }, [image?.url])
 
   if (!image) return null
 
@@ -85,54 +72,60 @@ export const ImageLightbox: React.FC<{
   }
 
   return (
-    <div className="lightbox-backdrop" onClick={onClose}>
-      <div className="lightbox-toolbar" onClick={(e) => e.stopPropagation()}>
+    <PanelOverlay
+      className="lightbox-backdrop"
+      aria-label="图片高清预览"
+      onDismiss={onClose}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
+        if (e.key === 'ArrowLeft') onPrev?.()
+        if (e.key === 'ArrowRight') onNext?.()
+        if (e.key === '+' || e.key === '=') zoomBy(0.25)
+        if (e.key === '-') zoomBy(-0.25)
+        if (e.key === '0') resetView()
+      }}
+    >
+      <div className="lightbox-toolbar">
         <div className="lightbox-title">
           {image.title || '图片高清预览'}
-          <span style={{ marginLeft: 10, fontSize: 11.5, fontWeight: 400, color: '#94a3b8' }}>
-            滚轮缩放 · 放大后按住拖拽 · 双击切换 200%
-          </span>
+          <span style={{ marginLeft: 10, fontSize: 11.5, fontWeight: 400, color: 'var(--text-dim)' }}>滚轮缩放 · 放大后按住拖拽 · 双击切换 200%</span>
         </div>
         <div className="lightbox-controls">
           {onPrev && (
-            <button type="button" className="btn btn-sm" onClick={onPrev} title="上一张 (←)">
+            <TerminalButton small onClick={onPrev} title="上一张 (←)">
               ← 上一张
-            </button>
+            </TerminalButton>
           )}
           {onNext && (
-            <button type="button" className="btn btn-sm" onClick={onNext} title="下一张 (→)">
+            <TerminalButton small onClick={onNext} title="下一张 (→)">
               下一张 →
-            </button>
+            </TerminalButton>
           )}
-          <button type="button" className="btn btn-sm" onClick={() => zoomBy(-0.25)}>
+          <button type="button" className="icon-action" aria-label="缩小" onClick={() => zoomBy(-0.25)}>
             −
           </button>
           <span className="lightbox-zoom">{Math.round(scale * 100)}%</span>
-          <button type="button" className="btn btn-sm" onClick={() => zoomBy(0.25)}>
+          <button type="button" className="icon-action" aria-label="放大" onClick={() => zoomBy(0.25)}>
             +
           </button>
-          <button type="button" className="btn btn-sm" onClick={resetView}>
+          <TerminalButton small onClick={resetView}>
             适应
-          </button>
+          </TerminalButton>
           {image.prompt && (
-            <button
-              type="button"
-              className={`btn btn-sm ${showPrompt ? 'btn-primary' : ''}`}
-              onClick={() => setShowPrompt((v) => !v)}
-            >
+            <TerminalButton small primary={showPrompt} aria-pressed={showPrompt} onClick={() => setShowPrompt((v) => !v)}>
               {showPrompt ? '隐藏提示词' : '查看提示词'}
-            </button>
+            </TerminalButton>
           )}
           <a className="btn btn-sm btn-primary" href={image.url} download={image.downloadName || 'artwork.png'}>
             下载原图
           </a>
-          <button type="button" className="btn btn-sm" onClick={onClose}>
+          <TerminalButton small onClick={onClose}>
             关闭 (ESC)
-          </button>
+          </TerminalButton>
         </div>
       </div>
 
-      <div className="lightbox-body" onClick={(e) => e.stopPropagation()}>
+      <div className="lightbox-body">
         <div
           className="lightbox-stage"
           onClick={() => {
@@ -140,7 +133,6 @@ export const ImageLightbox: React.FC<{
             didDragRef.current = false
           }}
           onWheel={(e) => {
-            e.preventDefault()
             zoomBy(e.deltaY < 0 ? 0.2 : -0.2)
           }}
         >
@@ -175,9 +167,8 @@ export const ImageLightbox: React.FC<{
           <aside className="lightbox-sidebar">
             <div className="lightbox-sidebar-head">
               <span>创作提示词</span>
-              <button
-                type="button"
-                className="btn btn-sm"
+              <TerminalButton
+                small
                 onClick={async () => {
                   await navigator.clipboard.writeText(image.prompt || '')
                   setCopied(true)
@@ -185,12 +176,12 @@ export const ImageLightbox: React.FC<{
                 }}
               >
                 {copied ? '已复制 ✓' : '复制'}
-              </button>
+              </TerminalButton>
             </div>
             <div className="lightbox-sidebar-text">{image.prompt}</div>
           </aside>
         )}
       </div>
-    </div>
+    </PanelOverlay>
   )
 }

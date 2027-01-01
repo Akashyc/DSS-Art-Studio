@@ -1,13 +1,17 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+
+import { artworkLabel, mediaTitle } from '../../../rules/media-modes'
 import { api } from '../api'
+import { ModuleIcon, TerminalButton, ModuleField, ModuleVideo, ModuleSwitch } from '../nexus'
 import type { ArtworkVersion, EngineId, GalleryAlbum } from '../types'
 import { exportComparisonCollage } from '../utils/collage'
+import { confirmAction } from '../utils/confirmAction'
+import { ReviewSummary } from './DrawingOptions'
 import type { LightboxImage } from './ImageLightbox'
+import { PanelOverlay } from './PanelOverlay'
 import type { ChainedInput } from './StudioPanel'
 import { VideoCompare } from './VideoCompare'
-import { ReviewSummary } from './DrawingOptions'
-import { artworkLabel, mediaTitle } from '../../../rules/media-modes'
 
 interface GalleryPanelProps {
   items: ArtworkVersion[]
@@ -32,14 +36,7 @@ function estimateAspectWeight(item: ArtworkVersion): number {
   return item.mediaType === 'video' ? 0.65 : 1.0
 }
 
-export const GalleryPanel: React.FC<GalleryPanelProps> = ({
-  items,
-  onChain,
-  onReplay,
-  onRefresh,
-  onToast,
-  onPreviewImage
-}) => {
+export const GalleryPanel: React.FC<GalleryPanelProps> = ({ items, onChain, onReplay, onRefresh, onToast, onPreviewImage }) => {
   const [outputDir, setOutputDir] = useState('')
   const [defaultDir, setDefaultDir] = useState('')
   const [savingDir, setSavingDir] = useState(false)
@@ -62,7 +59,8 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
     }
     return 'auto'
   })
-  const [viewportWidth, setViewportWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1440))
+  const galleryRoot = useRef<HTMLDivElement>(null)
+  const [galleryWidth, setGalleryWidth] = useState(0)
 
   const [favIds, setFavIds] = useState<string[]>(() => {
     try {
@@ -120,15 +118,12 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
     return clean
   }, [])
 
-  const applyAlbumResponse = useCallback(
-    (res: { albums: GalleryAlbum[]; protectedArtworkIds: string[]; hiddenCount: number; unlockedCount: number }) => {
-      setAlbums(res.albums || [])
-      setProtectedArtworkIds(res.protectedArtworkIds || [])
-      setHiddenCount(res.hiddenCount || 0)
-      setUnlockedCount(res.unlockedCount || 0)
-    },
-    []
-  )
+  const applyAlbumResponse = useCallback((res: { albums: GalleryAlbum[]; protectedArtworkIds: string[]; hiddenCount: number; unlockedCount: number }) => {
+    setAlbums(res.albums || [])
+    setProtectedArtworkIds(res.protectedArtworkIds || [])
+    setHiddenCount(res.hiddenCount || 0)
+    setUnlockedCount(res.unlockedCount || 0)
+  }, [])
 
   const refreshAlbums = useCallback(
     async (tokensOverride?: string[]) => {
@@ -157,9 +152,11 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
   }, [])
 
   useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth)
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
+    const panel = galleryRoot.current
+    if (!panel) return
+    const observer = new ResizeObserver(([entry]) => setGalleryWidth(entry.contentRect.width))
+    observer.observe(panel)
+    return () => observer.disconnect()
   }, [])
 
   useLayoutEffect(() => {
@@ -182,38 +179,33 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
         y = rect.top - height / 2
       }
     }
-    menu.style.left = Math.max(inset, Math.min(x, clientWidth - width - inset)) + 'px'
-    menu.style.top = Math.max(inset, Math.min(y, clientHeight - height - inset)) + 'px'
+    menu.style.left = `${Math.max(inset, Math.min(x, clientWidth - width - inset))}px`
+    menu.style.top = `${Math.max(inset, Math.min(y, clientHeight - height - inset))}px`
     if (button.matches(':focus-visible')) menu.querySelector('button')?.focus({ preventScroll: true })
 
     const close = () => setOpenMenuId(null)
     const dismissOutside = (event: MouseEvent) => {
       if (event.target instanceof Node && !menu.contains(event.target) && !button.contains(event.target)) close()
     }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return
+      button.focus({ preventScroll: true })
+      close()
+    }
+    const panel = button.closest('.dss-nexus-panel')
+    panel?.addEventListener('scroll', close)
+    window.addEventListener('keydown', onKey)
     window.addEventListener('click', dismissOutside, true)
     window.addEventListener('scroll', close)
     window.addEventListener('resize', close)
     return () => {
+      panel?.removeEventListener('scroll', close)
+      window.removeEventListener('keydown', onKey)
       window.removeEventListener('click', dismissOutside, true)
       window.removeEventListener('scroll', close)
       window.removeEventListener('resize', close)
     }
   }, [openMenuId])
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setComparison(null)
-        setDirModalOpen(false)
-        setAlbumModalMode(null)
-        setAlbumPickerTargets(null)
-        menuButton.current?.focus({ preventScroll: true })
-        setOpenMenuId(null)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
 
   const updateDensity = (next: DensityMode) => {
     setDensity(next)
@@ -287,25 +279,13 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
     return albums.find((a) => a.id === id) || null
   }, [activeView, albums])
 
-  const visibleAlbumsInShelf = useMemo(
-    () => albums.filter((a) => showHiddenAlbums || !a.hidden),
-    [albums, showHiddenAlbums]
-  )
+  const visibleAlbumsInShelf = useMemo(() => albums.filter((a) => showHiddenAlbums || !a.hidden), [albums, showHiddenAlbums])
 
-  const publicAllCount = useMemo(
-    () => items.filter((it) => !protectedSet.has(it.id)).length,
-    [items, protectedSet]
-  )
+  const publicAllCount = useMemo(() => items.filter((it) => !protectedSet.has(it.id)).length, [items, protectedSet])
 
-  const publicFavCount = useMemo(
-    () => items.filter((it) => !protectedSet.has(it.id) && favSet.has(it.id)).length,
-    [items, protectedSet, favSet]
-  )
+  const publicFavCount = useMemo(() => items.filter((it) => !protectedSet.has(it.id) && favSet.has(it.id)).length, [items, protectedSet, favSet])
 
-  const uncategorizedCount = useMemo(
-    () => items.filter((it) => !allAssignedPublicIds.has(it.id)).length,
-    [items, allAssignedPublicIds]
-  )
+  const uncategorizedCount = useMemo(() => items.filter((it) => !allAssignedPublicIds.has(it.id)).length, [items, allAssignedPublicIds])
 
   const isLockedView = Boolean(activeAlbum && activeAlbum.locked && !activeAlbum.unlocked)
 
@@ -330,11 +310,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
         if (engineFilter !== 'all' && (item.portrait || item.mode === 'krea2-sheet' || item.engine !== engineFilter)) return false
         if (mediaFilter !== 'all' && item.mediaType !== mediaFilter) return false
         if (!q) return true
-        return (
-          (item.prompt || '').toLowerCase().includes(q) ||
-          item.id.toLowerCase().includes(q) ||
-          item.mode.toLowerCase().includes(q)
-        )
+        return (item.prompt || '').toLowerCase().includes(q) || item.id.toLowerCase().includes(q) || item.mode.toLowerCase().includes(q)
       })
       .sort((a, b) => {
         if (activeView === 'all') {
@@ -344,27 +320,14 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
         }
         return b.createdAt.localeCompare(a.createdAt)
       })
-  }, [
-    isLockedView,
-    search,
-    activeAlbum,
-    activeView,
-    items,
-    protectedSet,
-    favSet,
-    allAssignedPublicIds,
-    engineFilter,
-    mediaFilter
-  ])
+  }, [isLockedView, search, activeAlbum, activeView, items, protectedSet, favSet, allAssignedPublicIds, engineFilter, mediaFilter])
 
   const columnCount = useMemo(() => {
-    if (viewportWidth < 680) return 2
-    if (viewportWidth < 1020) return Math.min(3, density === 'auto' ? 3 : density)
-    if (density !== 'auto') return density
-    if (viewportWidth >= 1660) return 5
-    if (viewportWidth >= 1260) return 4
-    return 3
-  }, [viewportWidth, density])
+    // 每张图至少留出四个图标点击区和间距，避免侧栏、缩放挤掉更多菜单。
+    const limit = Math.max(1, Math.floor((galleryWidth + 16) / (162 + 16)))
+    const preferred = galleryWidth >= 1160 ? 5 : galleryWidth >= 840 ? 4 : galleryWidth >= 560 ? 3 : 2
+    return Math.min(limit, density === 'auto' ? preferred : density)
+  }, [galleryWidth, density])
 
   // 按估计高宽比动态把作品分配到当前最短列，保证瀑布流自然平整且按最新顺序从左到右阅读
   const masonryColumns = useMemo(() => {
@@ -381,14 +344,11 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
     return cols
   }, [filteredItems, columnCount])
 
-  const selectedImages = useMemo(
-    () => items.filter((i) => selectedIds.includes(i.id) && i.mediaType === 'image'),
-    [items, selectedIds]
-  )
-  const selectedVideos = selectedIds.length === 2
-    ? selectedIds.map((id) => filteredItems.find((item) => item.id === id && item.mediaType === 'video'))
-      .filter((item): item is ArtworkVersion => !!item)
-    : []
+  const selectedImages = useMemo(() => items.filter((i) => selectedIds.includes(i.id) && i.mediaType === 'image'), [items, selectedIds])
+  const selectedVideos =
+    selectedIds.length === 2
+      ? selectedIds.map((id) => filteredItems.find((item) => item.id === id && item.mediaType === 'video')).filter((item): item is ArtworkVersion => !!item)
+      : []
   const videoPair = selectedVideos.length === 2
   const pair = videoPair ? selectedVideos : selectedImages
   const openCompare = async () => {
@@ -396,9 +356,11 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
       try {
         const access = await api.listAlbums(albumTokens)
         const album = access.albums.find((item) => activeView === `album:${item.id}`)
-        const visible = selectedIds.every((id) =>
-          (!activeView.startsWith('album:') || (album?.unlocked && album.artworkIds.includes(id))) &&
-          (!access.protectedArtworkIds.includes(id) || album?.locked || (album?.hidden && showHiddenAlbums)))
+        const visible = selectedIds.every(
+          (id) =>
+            (!activeView.startsWith('album:') || (album?.unlocked && album.artworkIds.includes(id))) &&
+            (!access.protectedArtworkIds.includes(id) || album?.locked || (album?.hidden && showHiddenAlbums))
+        )
         if (!visible) return onToast('视频已不可见，请重新选择或解锁相册。')
       } catch {
         return onToast('未能核实相册权限，请稍后重试。')
@@ -483,7 +445,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
   }
 
   const handleDeleteAlbum = async (alb: GalleryAlbum) => {
-    if (!window.confirm(`确定删除相册「${alb.name}」？\n（放心：仅删除相册分组，硬盘里的图片与视频原文件不会删除。）`)) {
+    if (!(await confirmAction(`确定删除相册「${alb.name}」？\n（放心：仅删除相册分组，硬盘里的图片与视频原文件不会删除。）`))) {
       return
     }
     try {
@@ -563,7 +525,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
   }
 
   const handleDeleteArtwork = async (item: ArtworkVersion) => {
-    if (!window.confirm(`确认永久删除作品 ${item.id}？该操作不可撤销。`)) return
+    if (!(await confirmAction(`确认永久删除作品 ${item.id}？该操作不可撤销。`))) return
     try {
       await api.deleteGalleryItem(item.id)
       setSelectedIds((prev) => prev.filter((x) => x !== item.id))
@@ -576,7 +538,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
 
   const handleBatchDelete = async () => {
     if (selectedIds.length === 0) return
-    if (!window.confirm(`确认永久删除选中的 ${selectedIds.length} 件作品？该操作不可撤销。`)) return
+    if (!(await confirmAction(`确认永久删除选中的 ${selectedIds.length} 件作品？该操作不可撤销。`))) return
     let deleted = 0
     for (const id of [...selectedIds]) {
       try {
@@ -606,19 +568,16 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
   }
 
   const firstPublicImage = useMemo(() => items.find((i) => !protectedSet.has(i.id) && i.mediaType === 'image'), [items, protectedSet])
-  const firstFavImage = useMemo(
-    () => items.find((i) => !protectedSet.has(i.id) && favSet.has(i.id) && i.mediaType === 'image'),
-    [items, protectedSet, favSet]
-  )
+  const firstFavImage = useMemo(() => items.find((i) => !protectedSet.has(i.id) && favSet.has(i.id) && i.mediaType === 'image'), [items, protectedSet, favSet])
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <div ref={galleryRoot} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {/* 顶部相册画廊头 + 相册封面横栏 */}
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div className="card-header" style={{ marginBottom: 0 }}>
           <div>
             <h2 className="card-title">
-              {activeAlbum ? `📁 ${activeAlbum.name}` : activeView === 'favorites' ? '★ 我的收藏' : activeView === 'uncategorized' ? '🗂️ 未归类作品' : '🖼️ 作品画廊'}
+              {activeAlbum ? `${activeAlbum.name}` : activeView === 'favorites' ? '我的收藏' : activeView === 'uncategorized' ? '未归类作品' : '作品画廊'}
               <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-dim)', marginLeft: 8 }}>
                 {isLockedView ? `${activeAlbum?.artworkCount || 0} 件已加密` : `${filteredItems.length} 件`}
               </span>
@@ -631,14 +590,15 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             {activeAlbum && (!activeAlbum.locked || activeAlbum.unlocked) && (
-              <button type="button" className="btn btn-sm" onClick={() => openEditAlbumModal(activeAlbum)}>
+              <TerminalButton small onClick={() => openEditAlbumModal(activeAlbum)}>
                 ✎ 管理本相册
-              </button>
+              </TerminalButton>
             )}
             {(hiddenCount > 0 || showHiddenAlbums) && (
-              <button
-                type="button"
-                className={`btn btn-sm ${showHiddenAlbums ? 'btn-primary' : ''}`}
+              <TerminalButton
+                small
+                primary={showHiddenAlbums}
+                aria-pressed={showHiddenAlbums}
                 onClick={() => {
                   const next = !showHiddenAlbums
                   setShowHiddenAlbums(next)
@@ -646,20 +606,19 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                 }}
                 title="切换显示或隐藏私密相册入口"
               >
-                {showHiddenAlbums ? '🙈 隐藏私密相册' : `👁️ 显示隐藏相册 (${hiddenCount})`}
-              </button>
+                {showHiddenAlbums ? '隐藏私密相册' : `显示隐藏相册 (${hiddenCount})`}
+              </TerminalButton>
             )}
             {(unlockedCount > 0 || showHiddenAlbums) && (
-              <button type="button" className="btn btn-sm" onClick={handleLockAllVault} title="立即锁定所有已解锁相册并收起隐藏相册">
-                🔒 一键上锁
-              </button>
+              <TerminalButton small onClick={handleLockAllVault} title="立即锁定所有已解锁相册并收起隐藏相册">
+                一键上锁
+              </TerminalButton>
             )}
-            <button type="button" className="btn btn-sm btn-primary" onClick={openCreateAlbumModal}>
+            <TerminalButton small primary onClick={openCreateAlbumModal}>
               + 新建相册
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
+            </TerminalButton>
+            <TerminalButton
+              small
               onClick={async () => {
                 try {
                   await api.openOutputDir()
@@ -668,11 +627,11 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                 }
               }}
             >
-              📂 打开目录
-            </button>
-            <button type="button" className="btn btn-sm" onClick={() => setDirModalOpen(true)}>
-              ⚙ 输出目录
-            </button>
+              打开目录
+            </TerminalButton>
+            <TerminalButton small onClick={() => setDirModalOpen(true)}>
+              输出目录
+            </TerminalButton>
           </div>
         </div>
 
@@ -680,7 +639,8 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
         <div className="album-shelf">
           <button
             type="button"
-            className={`album-tile ${activeView === 'all' ? 'active' : ''}`}
+            className="album-tile"
+            aria-pressed={activeView === 'all'}
             onClick={() => {
               setActiveView('all')
               setSelectedIds([])
@@ -700,7 +660,9 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                   alt="全部作品"
                 />
               ) : (
-                <span className="cover-icon">🖼️</span>
+                <span className="cover-icon">
+                  <ModuleIcon name="album" />
+                </span>
               )}
             </div>
             <div className="album-tile-meta">
@@ -711,7 +673,8 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
 
           <button
             type="button"
-            className={`album-tile ${activeView === 'favorites' ? 'active' : ''}`}
+            className="album-tile"
+            aria-pressed={activeView === 'favorites'}
             onClick={() => {
               setActiveView('favorites')
               setSelectedIds([])
@@ -731,7 +694,9 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                   alt="我的收藏"
                 />
               ) : (
-                <span className="cover-icon">★</span>
+                <span className="cover-icon">
+                  <ModuleIcon name="star" />
+                </span>
               )}
             </div>
             <div className="album-tile-meta">
@@ -743,14 +708,17 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
           {albums.length > 0 && (
             <button
               type="button"
-              className={`album-tile ${activeView === 'uncategorized' ? 'active' : ''}`}
+              className="album-tile"
+              aria-pressed={activeView === 'uncategorized'}
               onClick={() => {
                 setActiveView('uncategorized')
                 setSelectedIds([])
               }}
             >
               <div className="album-tile-cover">
-                <span className="cover-icon">🗂️</span>
+                <span className="cover-icon">
+                  <ModuleIcon name="folder" />
+                </span>
               </div>
               <div className="album-tile-meta">
                 <span className="album-tile-name">未归类</span>
@@ -768,7 +736,8 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
               <button
                 key={alb.id}
                 type="button"
-                className={`album-tile ${isAct ? 'active' : ''} ${alb.hidden ? 'is-hidden' : ''}`}
+                className={`album-tile ${alb.hidden ? 'is-hidden' : ''}`}
+                aria-pressed={isAct}
                 onClick={() => {
                   setActiveView(`album:${alb.id}`)
                   setUnlockError('')
@@ -778,7 +747,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
               >
                 <div className={`album-tile-cover ${isLockedClosed ? 'locked-cover' : ''}`}>
                   {isLockedClosed ? (
-                    <span className="cover-icon">🔒</span>
+                    <span className="cover-icon">锁定</span>
                   ) : coverThumb ? (
                     <img
                       src={coverThumb}
@@ -792,12 +761,14 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                       alt={alb.name}
                     />
                   ) : (
-                    <span className="cover-icon">📁</span>
+                    <span className="cover-icon">
+                      <ModuleIcon name="folder" />
+                    </span>
                   )}
                   {(alb.locked || alb.hidden) && (
                     <div className="album-tile-badges">
-                      {alb.hidden && <span className="album-mini-badge">🙈 隐藏</span>}
-                      {alb.locked && <span className="album-mini-badge">{alb.unlocked ? '🔓' : '🔒'}</span>}
+                      {alb.hidden && <span className="album-mini-badge">隐藏</span>}
+                      {alb.locked && <span className="album-mini-badge">{alb.unlocked ? '解锁' : '锁定'}</span>}
                     </div>
                   )}
                 </div>
@@ -812,7 +783,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
           })}
 
           <button type="button" className="album-tile album-tile-new" onClick={openCreateAlbumModal}>
-            <span style={{ fontSize: 22, lineHeight: 1 }}>＋</span>
+            <ModuleIcon name="add" />
             <span style={{ fontSize: 12.5, fontWeight: 600 }}>新建相册</span>
           </button>
         </div>
@@ -820,57 +791,46 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
         {/* 轻量筛选与瀑布列数控制 */}
         {!isLockedView && (
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'space-between' }}>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', flex: 1 }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', flex: '1 1 360px', minWidth: 0 }}>
               <div className="seg-control">
                 {(['all', 'tela', 'krea2', 'moss'] as const).map((eng) => (
-                  <button
-                    key={eng}
-                    type="button"
-                    className={`seg-btn ${engineFilter === eng ? 'active' : ''}`}
-                    onClick={() => setEngineFilter(eng)}
-                  >
+                  <button key={eng} type="button" className="seg-btn" aria-pressed={engineFilter === eng} onClick={() => setEngineFilter(eng)}>
                     {eng === 'all' ? '全部引擎' : eng.toUpperCase()}
                   </button>
                 ))}
               </div>
               <div className="seg-control">
-                {([
-                  ['all', '全部'],
-                  ['image', '图片'],
-                  ['video', '视频']
-                ] as const).map(([m, label]) => (
-                  <button
-                    key={m}
-                    type="button"
-                    className={`seg-btn ${mediaFilter === m ? 'active' : ''}`}
-                    onClick={() => setMediaFilter(m)}
-                  >
+                {(
+                  [
+                    ['all', '全部'],
+                    ['image', '图片'],
+                    ['video', '视频']
+                  ] as const
+                ).map(([m, label]) => (
+                  <button key={m} type="button" className="seg-btn" aria-pressed={mediaFilter === m} onClick={() => setMediaFilter(m)}>
                     {label}
                   </button>
                 ))}
               </div>
-              <input
-                className="input"
-                style={{ flex: 1, minWidth: 180, maxWidth: 320, padding: '7px 11px' }}
-                placeholder="🔍 搜索提示词、模式或版本号..."
+              <ModuleField
+                aria-label="搜索作品"
+                style={{ flex: '1 1 180px', maxWidth: 320 }}
+                placeholder="搜索提示词、模式或版本号..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
             </div>
 
-            <div className="seg-control" title="切换瀑布流列数密度">
-              {([
-                ['auto', '自适应'],
-                [3, '3 列'],
-                [4, '4 列'],
-                [5, '5 列']
-              ] as const).map(([val, label]) => (
-                <button
-                  key={String(val)}
-                  type="button"
-                  className={`seg-btn ${density === val ? 'active' : ''}`}
-                  onClick={() => updateDensity(val)}
-                >
+            <div className="seg-control" hidden={galleryWidth < 518} title="切换瀑布流列数密度">
+              {(
+                [
+                  ['auto', '自适应'],
+                  [3, '3 列'],
+                  [4, '4 列'],
+                  [5, '5 列']
+                ] as const
+              ).map(([val, label]) => (
+                <button key={String(val)} type="button" className="seg-btn" aria-pressed={density === val} onClick={() => updateDensity(val)}>
                   {label}
                 </button>
               ))}
@@ -884,47 +844,35 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
         <div className="gallery-batch-bar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <strong style={{ fontSize: 13.5 }}>已选 {selectedIds.length} 件作品</strong>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setSelectedIds(filteredItems.map((i) => i.id))}
-            >
+            <TerminalButton small onClick={() => setSelectedIds(filteredItems.map((i) => i.id))}>
               全选当前 ({filteredItems.length})
-            </button>
-            <button type="button" className="btn btn-sm" onClick={() => setSelectedIds([])}>
+            </TerminalButton>
+            <TerminalButton small onClick={() => setSelectedIds([])}>
               取消选择
-            </button>
+            </TerminalButton>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" className="btn btn-sm btn-primary" onClick={() => setAlbumPickerTargets([...selectedIds])}>
-              📁 收入相册
-            </button>
+            <TerminalButton small primary onClick={() => setAlbumPickerTargets([...selectedIds])}>
+              收入相册
+            </TerminalButton>
             {activeAlbum && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => handleAssignToAlbum(activeAlbum.id, [...selectedIds], 'remove')}
-              >
+              <TerminalButton small onClick={() => handleAssignToAlbum(activeAlbum.id, [...selectedIds], 'remove')}>
                 移出「{activeAlbum.name}」
-              </button>
+              </TerminalButton>
             )}
             {pair.length === 2 && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={openCompare}
-              >
+              <TerminalButton small onClick={openCompare}>
                 ↔ A/B 对比
-              </button>
+              </TerminalButton>
             )}
             {selectedImages.length >= 2 && selectedImages.length <= 4 && (
-              <button type="button" className="btn btn-sm" disabled={exportingCollage} onClick={handleExportCollage}>
+              <TerminalButton small disabled={exportingCollage} onClick={handleExportCollage}>
                 {exportingCollage ? '拼图中...' : `拼图 (${selectedImages.length})`}
-              </button>
+              </TerminalButton>
             )}
-            <button type="button" className="btn btn-sm btn-danger" onClick={handleBatchDelete}>
-              🗑️ 批量删除
-            </button>
+            <TerminalButton small danger onClick={handleBatchDelete}>
+              批量删除
+            </TerminalButton>
           </div>
         </div>
       )}
@@ -932,7 +880,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
       {/* 加密相册锁屏解锁卡片 */}
       {isLockedView && activeAlbum ? (
         <div className="vault-lock-card">
-          <div className="vault-lock-icon">🔒</div>
+          <div className="vault-lock-icon">锁定</div>
           <div>
             <h3 className="card-title" style={{ marginBottom: 6 }}>
               「{activeAlbum.name}」已加密保护
@@ -941,13 +889,10 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
               内含 {activeAlbum.artworkCount} 件作品{activeAlbum.hidden ? ' · 已从公开画廊隐藏' : ''}。输入密码后即可在本次会话中解锁浏览。
             </p>
           </div>
-          <form
-            onSubmit={handleUnlockActiveAlbum}
-            style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%' }}
-          >
-            <input
+          <form onSubmit={handleUnlockActiveAlbum} style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%' }}>
+            <ModuleField
+              aria-label="相册访问密码"
               type="password"
-              className="input"
               placeholder="输入相册访问密码..."
               value={unlockPassword}
               onChange={(e) => {
@@ -956,24 +901,20 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
               }}
               autoFocus
             />
-            {unlockError && <div style={{ fontSize: 12.5, color: '#ef4444' }}>{unlockError}</div>}
-            <button type="submit" className="btn btn-primary" disabled={unlocking || !unlockPassword.trim()}>
-              {unlocking ? '正在验证...' : '🔓 解锁查看相册'}
-            </button>
+            {unlockError && <div style={{ fontSize: 12.5, color: 'var(--err)' }}>{unlockError}</div>}
+            <TerminalButton small primary type="submit" disabled={unlocking || !unlockPassword.trim()}>
+              {unlocking ? '正在验证...' : '解锁查看相册'}
+            </TerminalButton>
           </form>
         </div>
       ) : filteredItems.length === 0 ? (
         <div className="card" style={{ textAlign: 'center', padding: 56 }}>
           <h3 className="card-title">
-            {activeAlbum
-              ? `相册「${activeAlbum.name}」还没有作品`
-              : items.length === 0
-                ? '作品画廊还是空的'
-                : '没有匹配当前筛选的作品'}
+            {activeAlbum ? `相册「${activeAlbum.name}」还没有作品` : items.length === 0 ? '作品画廊还是空的' : '没有匹配当前筛选的作品'}
           </h3>
           <p className="card-sub" style={{ marginTop: 8 }}>
             {activeAlbum
-              ? '可以在「全部作品」里勾选任意作品，点「📁 收入相册」归类进来。'
+              ? '可以在「全部作品」里勾选任意作品，点「收入相册」归类进来。'
               : items.length === 0
                 ? '在「创作台」生成图片或视频后，成品会以瀑布流相册形式呈现在这里。'
                 : '可以清空搜索关键词或切换到其他相册查看。'}
@@ -987,9 +928,16 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
               {col.map((item) => {
                 const mediaUrl = `/files/outputs/${item.relativePath}`
                 const sheet = item.mode === 'krea2-sheet'
-                const preview = () => onPreviewImage({
-                  url: mediaUrl, title: `${artworkLabel(item, true)} · ${item.id}`, prompt: item.prompt, downloadName: item.filename
-                }, filteredItems)
+                const preview = () =>
+                  onPreviewImage(
+                    {
+                      url: mediaUrl,
+                      title: `${artworkLabel(item, true)} · ${item.id}`,
+                      prompt: item.prompt,
+                      downloadName: item.filename
+                    },
+                    filteredItems
+                  )
                 const actionLabel = sheet ? '查看三视图' : item.portrait ? '查看立绘' : item.replay === 'resolved' ? '复现配方' : '仅复用配置'
                 const openItem = sheet ? preview : () => onReplay(item)
                 const thumbUrl = `/files/thumbs/${item.id}.webp`
@@ -997,10 +945,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                 const isFav = favSet.has(item.id)
                 const isMenuOpen = openMenuId === item.id
                 return (
-                  <div
-                    key={item.id}
-                    className={`masonry-tile ${isSelected ? 'selected' : ''} ${isMenuOpen ? 'menu-open' : ''}`}
-                  >
+                  <div key={item.id} className={`masonry-tile ${isSelected ? 'selected' : ''} ${isMenuOpen ? 'menu-open' : ''}`}>
                     <div className="masonry-tile-media">
                       {item.mediaType === 'image' ? (
                         <img
@@ -1018,7 +963,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                           onClick={preview}
                         />
                       ) : (
-                        <video src={mediaUrl} controls playsInline preload="metadata" />
+                        <ModuleVideo src={mediaUrl} playsInline preload="metadata" />
                       )}
 
                       {/* 悬停顶部快捷控制栏 */}
@@ -1026,25 +971,29 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                         <div style={{ display: 'flex', gap: 6 }}>
                           <button
                             type="button"
-                            className={`tile-icon-btn ${isSelected ? 'active' : ''}`}
+                            className="tile-icon-btn"
+                            aria-label="选择作品"
+                            aria-pressed={isSelected}
                             title={isSelected ? '取消勾选' : '勾选（批量归入相册 / A/B 对比 / 拼图）'}
                             onClick={(e) => {
                               e.stopPropagation()
                               toggleSelect(item.id)
                             }}
                           >
-                            {isSelected ? '✓' : '+'}
+                            <ModuleIcon name={isSelected ? 'checked' : 'select'} />
                           </button>
                           <button
                             type="button"
-                            className={`tile-icon-btn ${isFav ? 'active' : ''}`}
+                            className="tile-icon-btn"
+                            aria-label="收藏"
+                            aria-pressed={isFav}
                             title={isFav ? '取消收藏' : '收藏'}
                             onClick={(e) => {
                               e.stopPropagation()
                               toggleFav(item.id)
                             }}
                           >
-                            {isFav ? '★' : '☆'}
+                            <ModuleIcon name="star" />
                           </button>
                         </div>
 
@@ -1053,12 +1002,13 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                             type="button"
                             className="tile-icon-btn"
                             title="收入相册"
+                            aria-label="收入相册"
                             onClick={(e) => {
                               e.stopPropagation()
                               setAlbumPickerTargets([item.id])
                             }}
                           >
-                            📁
+                            <ModuleIcon name="folder" />
                           </button>
                           <button
                             type="button"
@@ -1072,7 +1022,7 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                               setOpenMenuId((cur) => (cur === item.id ? null : item.id))
                             }}
                           >
-                            ⋯
+                            <ModuleIcon name="more" />
                           </button>
                         </div>
                       </div>
@@ -1082,20 +1032,20 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                         <div className="masonry-overlay-bottom">
                           {item.prompt && <div className="tile-caption">{item.prompt}</div>}
                           <div className="tile-meta-row">
-                            <span className="tile-chip">{mediaTitle(item.mode, item.params.controlType) || item.engine.toUpperCase()}{item.params.accelerate8Gb === true && ' · 8 GB 加速'}</span>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                              <span>{(item.sizeBytes / 1024 / 1024).toFixed(1)} MB</span>
-                              <button
-                                type="button"
-                                className="tile-quick-btn"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  openItem()
-                                }}
-                              >
-                                {actionLabel}
-                              </button>
-                            </div>
+                            <span className="tile-chip">
+                              {mediaTitle(item.mode, item.params.controlType) || item.engine.toUpperCase()}
+                              {item.params.accelerate8Gb === true && ' · 8 GB 加速'}
+                            </span>
+                            <span>{(item.sizeBytes / 1024 / 1024).toFixed(1)} MB</span>
+                            <TerminalButton
+                              small
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                openItem()
+                              }}
+                            >
+                              {actionLabel}
+                            </TerminalButton>
                           </div>
                         </div>
                       )}
@@ -1104,142 +1054,162 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                     {item.memoryDecision && <p className="card-sub">动态显存 · {item.memoryDecision.reason}</p>}
                     {item.review && <ReviewSummary review={item.review} />}
                     {/* 更多操作下拉菜单 */}
-                    {isMenuOpen && createPortal(
-                      <div className="tile-popover" ref={menuPanel}>
-                        <button
-                          type="button"
-                          className="tile-popover-item"
-                          onClick={() => {
-                            setOpenMenuId(null)
-                            openItem()
-                          }}
-                        >
-                          <span>🧪 {actionLabel}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="tile-popover-item"
-                          onClick={() => {
-                            setOpenMenuId(null)
-                            setAlbumPickerTargets([item.id])
-                          }}
-                        >
-                          <span>📁 收入相册...</span>
-                        </button>
-                        {activeAlbum && (
-                          <>
-                            {item.mediaType === 'image' && (
+                    {isMenuOpen &&
+                      createPortal(
+                        <div className="tile-popover" ref={menuPanel}>
+                          <button
+                            type="button"
+                            className="tile-popover-item"
+                            onClick={() => {
+                              setOpenMenuId(null)
+                              openItem()
+                            }}
+                          >
+                            <span>{actionLabel}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="tile-popover-item"
+                            onClick={() => {
+                              setOpenMenuId(null)
+                              setAlbumPickerTargets([item.id])
+                            }}
+                          >
+                            <span>收入相册...</span>
+                          </button>
+                          {activeAlbum && (
+                            <>
+                              {item.mediaType === 'image' && (
+                                <button
+                                  type="button"
+                                  className="tile-popover-item"
+                                  onClick={() => {
+                                    setOpenMenuId(null)
+                                    void handleSetAlbumCover(activeAlbum.id, item.id)
+                                  }}
+                                >
+                                  <span>设为相册封面</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 className="tile-popover-item"
                                 onClick={() => {
                                   setOpenMenuId(null)
-                                  void handleSetAlbumCover(activeAlbum.id, item.id)
+                                  void handleAssignToAlbum(activeAlbum.id, [item.id], 'remove')
                                 }}
                               >
-                                <span>🖼️ 设为相册封面</span>
+                                <span>↩ 移出「{activeAlbum.name}」</span>
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              className="tile-popover-item"
-                              onClick={() => {
-                                setOpenMenuId(null)
-                                void handleAssignToAlbum(activeAlbum.id, [item.id], 'remove')
-                              }}
-                            >
-                              <span>↩ 移出「{activeAlbum.name}」</span>
-                            </button>
-                          </>
-                        )}
-                        <div className="tile-popover-sep" />
-                        {item.mediaType === 'image' && (
-                          <>
-                            {!item.portrait && !sheet && !protectedSet.has(item.id) && (
-                              <button type="button" className="tile-popover-item" onClick={() => {
-                                setOpenMenuId(null)
-                                onChain({ engine: 'krea2', mode: 'krea2-cutout', filePath: item.fullPath,
-                                  previewUrl: mediaUrl, sourceVersionId: item.id })
-                              }}>制作透明立绘</button>
-                            )}
-                            <button
-                              type="button"
-                              className="tile-popover-item"
-                              onClick={() => {
-                                setOpenMenuId(null)
-                                onChain({
-                                  engine: 'moss',
-                                  mode: 'moss-inpaint',
-                                  filePath: item.fullPath,
-                                  previewUrl: mediaUrl,
-                                  sourceVersionId: item.id,
-                                  promptHint: item.prompt
-                                })
-                              }}
-                            >
-                              <span>🎨 送入 MOSS 改图</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="tile-popover-item"
-                              onClick={() => {
-                                setOpenMenuId(null)
-                                onChain({
-                                  engine: 'tela',
-                                  mode: 'tela-video',
-                                  filePath: item.fullPath,
-                                  previewUrl: mediaUrl,
-                                  sourceVersionId: item.id,
-                                  promptHint: item.prompt
-                                })
-                              }}
-                            >
-                              <span>🎬 转为 H3 视频</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="tile-popover-item"
-                              onClick={() => {
-                                setOpenMenuId(null)
-                                onChain({
-                                  engine: 'krea2',
-                                  mode: 'krea2-upscale',
-                                  filePath: item.fullPath,
-                                  previewUrl: mediaUrl,
-                                  sourceVersionId: item.id
-                                })
-                              }}
-                            >
-                              <span>✨ 动漫 4× 超分</span>
-                            </button>
-                          </>
-                        )}
-                        {(['krea2-control', 'tela-video-edit', 'tela-video', 'tela-dub', 'tela-interpolate', 'tela-seedvr2', 'tela-upscale'] as const)
-                          .filter((mode) => mode === 'krea2-control' ? item.mediaType === 'image' :
-                            mode === 'tela-upscale' || mode === 'tela-seedvr2' || item.mediaType === 'video')
-                          .map((mode) => (
-                            <button type="button" className="tile-popover-item" key={mode} onClick={() => {
+                            </>
+                          )}
+                          <div className="tile-popover-sep" />
+                          {item.mediaType === 'image' && (
+                            <>
+                              {!item.portrait && !sheet && !protectedSet.has(item.id) && (
+                                <button
+                                  type="button"
+                                  className="tile-popover-item"
+                                  onClick={() => {
+                                    setOpenMenuId(null)
+                                    onChain({ engine: 'krea2', mode: 'krea2-cutout', filePath: item.fullPath, previewUrl: mediaUrl, sourceVersionId: item.id })
+                                  }}
+                                >
+                                  制作透明立绘
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="tile-popover-item"
+                                onClick={() => {
+                                  setOpenMenuId(null)
+                                  onChain({
+                                    engine: 'moss',
+                                    mode: 'moss-inpaint',
+                                    filePath: item.fullPath,
+                                    previewUrl: mediaUrl,
+                                    sourceVersionId: item.id,
+                                    promptHint: item.prompt
+                                  })
+                                }}
+                              >
+                                <span>送入 MOSS 改图</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="tile-popover-item"
+                                onClick={() => {
+                                  setOpenMenuId(null)
+                                  onChain({
+                                    engine: 'tela',
+                                    mode: 'tela-video',
+                                    filePath: item.fullPath,
+                                    previewUrl: mediaUrl,
+                                    sourceVersionId: item.id,
+                                    promptHint: item.prompt
+                                  })
+                                }}
+                              >
+                                <span>转为 H3 视频</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="tile-popover-item"
+                                onClick={() => {
+                                  setOpenMenuId(null)
+                                  onChain({
+                                    engine: 'krea2',
+                                    mode: 'krea2-upscale',
+                                    filePath: item.fullPath,
+                                    previewUrl: mediaUrl,
+                                    sourceVersionId: item.id
+                                  })
+                                }}
+                              >
+                                <span>动漫 4× 超分</span>
+                              </button>
+                            </>
+                          )}
+                          {(['krea2-control', 'tela-video-edit', 'tela-video', 'tela-dub', 'tela-interpolate', 'tela-seedvr2', 'tela-upscale'] as const)
+                            .filter((mode) =>
+                              mode === 'krea2-control'
+                                ? item.mediaType === 'image'
+                                : mode === 'tela-upscale' || mode === 'tela-seedvr2' || item.mediaType === 'video'
+                            )
+                            .map((mode) => (
+                              <button
+                                type="button"
+                                className="tile-popover-item"
+                                key={mode}
+                                onClick={() => {
+                                  setOpenMenuId(null)
+                                  onChain({
+                                    engine: mode === 'krea2-control' ? 'krea2' : 'tela',
+                                    mode,
+                                    filePath: item.fullPath,
+                                    previewUrl: mediaUrl,
+                                    sourceVersionId: item.id,
+                                    extend: mode === 'tela-video' || undefined
+                                  })
+                                }}
+                              >
+                                <span>{mode === 'tela-video' ? '原片续写' : mediaTitle(mode)}</span>
+                              </button>
+                            ))}
+                          <div className="tile-popover-sep" />
+                          <button
+                            type="button"
+                            className="tile-popover-item danger"
+                            onClick={() => {
                               setOpenMenuId(null)
-                              onChain({ engine: mode === 'krea2-control' ? 'krea2' : 'tela', mode, filePath: item.fullPath,
-                                previewUrl: mediaUrl, sourceVersionId: item.id, extend: mode === 'tela-video' || undefined })
-                            }}>
-                              <span>{mode === 'tela-video' ? '原片续写' : mediaTitle(mode)}</span>
-                            </button>
-                          ))}
-                        <div className="tile-popover-sep" />
-                        <button
-                          type="button"
-                          className="tile-popover-item danger"
-                          onClick={() => {
-                            setOpenMenuId(null)
-                            void handleDeleteArtwork(item)
-                          }}
-                        >
-                          <span>🗑️ 永久删除作品</span>
-                        </button>
-                      </div>,
-                      document.body
-                    )}
+                              void handleDeleteArtwork(item)
+                            }}
+                          >
+                            <span>永久删除作品</span>
+                          </button>
+                        </div>,
+                        document.querySelector('.dss-nexus')!
+                      )}
                   </div>
                 )
               })}
@@ -1250,22 +1220,26 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
 
       {/* 新建 / 管理相册弹窗（支持隐藏与密码加密） */}
       {albumModalMode && (
-        <div className="modal-backdrop" onClick={() => setAlbumModalMode(null)}>
-          <div className="modal-card" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
+        <PanelOverlay
+          className="modal-backdrop"
+          aria-label={albumModalMode === 'create' ? '新建作品相册' : '管理相册'}
+          onDismiss={() => setAlbumModalMode(null)}
+        >
+          <div className="modal-card" style={{ maxWidth: 480 }}>
             <div className="card-header" style={{ marginBottom: 12 }}>
               <div>
                 <h3 className="card-title">{albumModalMode === 'create' ? '新建作品相册' : `管理相册 · ${editingAlbum?.name}`}</h3>
                 <p className="card-sub">支持按题材自由归类，也可设为隐藏相册或开启独立密码加密保护。</p>
               </div>
-              <button type="button" className="btn btn-sm" onClick={() => setAlbumModalMode(null)}>
+              <TerminalButton small onClick={() => setAlbumModalMode(null)}>
                 关闭
-              </button>
+              </TerminalButton>
             </div>
             <form onSubmit={handleSubmitAlbumModal} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="field">
                 <div className="field-label">相册名称</div>
-                <input
-                  className="input"
+                <ModuleField
+                  aria-label="相册名称"
                   value={albName}
                   onChange={(e) => setAlbName(e.target.value)}
                   placeholder="例如：角色立绘 / 圣诞企划 / 私密收藏"
@@ -1275,8 +1249,8 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
               </div>
               <div className="field">
                 <div className="field-label">相册简介（可选）</div>
-                <input
-                  className="input"
+                <ModuleField
+                  aria-label="相册简介"
                   value={albDesc}
                   onChange={(e) => setAlbDesc(e.target.value)}
                   placeholder="一句话备注这个相册的内容..."
@@ -1290,19 +1264,14 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                   alignItems: 'flex-start',
                   gap: 10,
                   padding: '10px 12px',
-                  borderRadius: 12,
+                  borderRadius: 4,
                   border: '1px solid var(--border)',
                   cursor: 'pointer'
                 }}
               >
-                <input
-                  type="checkbox"
-                  checked={albHidden}
-                  onChange={(e) => setAlbHidden(e.target.checked)}
-                  style={{ marginTop: 3 }}
-                />
+                <ModuleSwitch checked={albHidden} onChange={(e) => setAlbHidden(e.target.checked)} />
                 <div>
-                  <div style={{ fontSize: 13.5, fontWeight: 600 }}>🙈 设为隐藏相册</div>
+                  <div style={{ fontSize: 13.5, fontWeight: 600 }}>设为隐藏相册</div>
                   <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 2 }}>
                     开启后，本相册及里面的作品都会从「全部作品」与常规相册栏隐身，仅点击「显示隐藏相册」后才出现。
                   </div>
@@ -1315,19 +1284,14 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                   alignItems: 'flex-start',
                   gap: 10,
                   padding: '10px 12px',
-                  borderRadius: 12,
+                  borderRadius: 4,
                   border: '1px solid var(--border)',
                   cursor: 'pointer'
                 }}
               >
-                <input
-                  type="checkbox"
-                  checked={albUsePassword}
-                  onChange={(e) => setAlbUsePassword(e.target.checked)}
-                  style={{ marginTop: 3 }}
-                />
+                <ModuleSwitch checked={albUsePassword} onChange={(e) => setAlbUsePassword(e.target.checked)} />
                 <div>
-                  <div style={{ fontSize: 13.5, fontWeight: 600 }}>🔒 启用密码加密保护</div>
+                  <div style={{ fontSize: 13.5, fontWeight: 600 }}>启用密码加密保护</div>
                   <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 2 }}>
                     使用 scrypt 不可逆加盐哈希保存，未解锁时封面与作品均隐藏；里面的作品也不会出现在「全部作品」主画廊。
                   </div>
@@ -1336,12 +1300,10 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
 
               {albUsePassword && (
                 <div className="field">
-                  <div className="field-label">
-                    {albumModalMode === 'edit' && editingAlbum?.locked ? '设置新密码（留空表示保留原密码）' : '设置访问密码'}
-                  </div>
-                  <input
+                  <div className="field-label">{albumModalMode === 'edit' && editingAlbum?.locked ? '设置新密码（留空表示保留原密码）' : '设置访问密码'}</div>
+                  <ModuleField
+                    aria-label="设置访问密码"
                     type="password"
-                    className="input"
                     value={albPassword}
                     onChange={(e) => setAlbPassword(e.target.value)}
                     placeholder="输入相册访问密码..."
@@ -1352,9 +1314,9 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
               {albumModalMode === 'edit' && editingAlbum?.locked && !editingAlbum.unlocked && (
                 <div className="field">
                   <div className="field-label">验证当前密码</div>
-                  <input
+                  <ModuleField
+                    aria-label="验证当前密码"
                     type="password"
-                    className="input"
                     value={albCurrentPassword}
                     onChange={(e) => setAlbCurrentPassword(e.target.value)}
                     placeholder="输入当前密码以确认修改..."
@@ -1365,78 +1327,76 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
               <div className="actions-bar" style={{ justifyContent: 'space-between', marginTop: 4 }}>
                 <div>
                   {albumModalMode === 'edit' && editingAlbum && (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-danger"
-                      onClick={() => handleDeleteAlbum(editingAlbum)}
-                    >
+                    <TerminalButton small danger onClick={() => handleDeleteAlbum(editingAlbum)}>
                       删除相册
-                    </button>
+                    </TerminalButton>
                   )}
                 </div>
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <button type="button" className="btn btn-sm" onClick={() => setAlbumModalMode(null)}>
+                  <TerminalButton small onClick={() => setAlbumModalMode(null)}>
                     取消
-                  </button>
-                  <button type="submit" className="btn btn-sm btn-primary" disabled={albSaving}>
+                  </TerminalButton>
+                  <TerminalButton small primary type="submit" disabled={albSaving}>
                     {albSaving ? '保存中...' : albumModalMode === 'create' ? '创建相册' : '保存修改'}
-                  </button>
+                  </TerminalButton>
                 </div>
               </div>
             </form>
           </div>
-        </div>
+        </PanelOverlay>
       )}
 
       {/* 收入相册选择器弹窗 */}
       {albumPickerTargets && (
-        <div className="modal-backdrop" onClick={() => setAlbumPickerTargets(null)}>
-          <div className="modal-card" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+        <PanelOverlay className="modal-backdrop" aria-label="收入相册" onDismiss={() => setAlbumPickerTargets(null)}>
+          <div className="modal-card" style={{ maxWidth: 440 }}>
             <div className="card-header" style={{ marginBottom: 12 }}>
               <div>
                 <h3 className="card-title">收入相册（已选 {albumPickerTargets.length} 件）</h3>
                 <p className="card-sub">选择一个目标相册归类；归入隐藏或加密相册的作品会自动从公开画廊隐身。</p>
               </div>
-              <button type="button" className="btn btn-sm" onClick={() => setAlbumPickerTargets(null)}>
+              <TerminalButton small onClick={() => setAlbumPickerTargets(null)}>
                 关闭
-              </button>
+              </TerminalButton>
             </div>
             {albums.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '20px 10px', display: 'flex', flexDirection: 'column', gap: 12 }}>
                 <div className="card-sub">还没有创建任何相册，先新建一个吧。</div>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
+                <TerminalButton
+                  small
+                  primary
                   onClick={() => {
                     setAlbumPickerTargets(null)
                     openCreateAlbumModal()
                   }}
                 >
                   + 立即新建相册
-                </button>
+                </TerminalButton>
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 340, overflowY: 'auto' }}>
                 {albums.map((alb) => (
-                  <button
+                  <TerminalButton
+                    small
                     key={alb.id}
-                    type="button"
-                    className="btn"
-                    style={{ justifyContent: 'space-between', padding: '10px 14px' }}
+                    style={{ justifyContent: 'space-between' }}
                     onClick={() => handleAssignToAlbum(alb.id, albumPickerTargets, 'add')}
                   >
                     <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span>{alb.locked ? '🔒' : alb.hidden ? '🙈' : '📁'}</span>
+                      <span>{alb.locked ? '锁定' : alb.hidden ? '隐藏' : <ModuleIcon name="folder" />}</span>
                       <strong>{alb.name}</strong>
                       {alb.hidden && <span className="badge">隐藏</span>}
-                      {alb.locked && <span className="badge badge-info">加密</span>}
+                      {alb.locked && (
+                        <span className="badge" data-tone="info">
+                          加密
+                        </span>
+                      )}
                     </span>
                     <span style={{ fontSize: 12, color: 'var(--text-dim)' }}>{alb.artworkCount} 件</span>
-                  </button>
+                  </TerminalButton>
                 ))}
-                <button
-                  type="button"
-                  className="btn btn-sm"
+                <TerminalButton
+                  small
                   style={{ marginTop: 4 }}
                   onClick={() => {
                     setAlbumPickerTargets(null)
@@ -1444,29 +1404,30 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                   }}
                 >
                   + 新建其他相册
-                </button>
+                </TerminalButton>
               </div>
             )}
           </div>
-        </div>
+        </PanelOverlay>
       )}
 
       {/* 输出目录设置弹窗 */}
       {dirModalOpen && (
-        <div className="modal-backdrop" onClick={() => setDirModalOpen(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <PanelOverlay className="modal-backdrop" aria-label="作品输出目录设置" onDismiss={() => setDirModalOpen(false)}>
+          <div className="modal-card">
             <div className="card-header" style={{ marginBottom: 12 }}>
               <div>
                 <h3 className="card-title">作品输出目录设置</h3>
                 <p className="card-sub">自定义生成成品的本机保存路径，切换后会自动扫描该目录已有作品。</p>
               </div>
-              <button type="button" className="btn btn-sm" onClick={() => setDirModalOpen(false)}>
+              <TerminalButton small onClick={() => setDirModalOpen(false)}>
                 关闭
-              </button>
+              </TerminalButton>
             </div>
             <div className="field">
               <div className="field-label">输出文件夹绝对路径</div>
-              <input
+              <ModuleField
+                aria-label="作品输出目录"
                 className="input mono"
                 value={outputDir}
                 onChange={(e) => setOutputDir(e.target.value)}
@@ -1474,24 +1435,23 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
               />
             </div>
             <div className="actions-bar">
-              <button type="button" className="btn btn-sm btn-primary" disabled={savingDir} onClick={() => handleSaveDir(outputDir)}>
+              <TerminalButton small primary disabled={savingDir} onClick={() => handleSaveDir(outputDir)}>
                 {savingDir ? '保存中...' : '保存目录'}
-              </button>
+              </TerminalButton>
               {defaultDir && outputDir !== defaultDir && (
-                <button type="button" className="btn btn-sm" disabled={savingDir} onClick={() => handleSaveDir('')}>
+                <TerminalButton small disabled={savingDir} onClick={() => handleSaveDir('')}>
                   恢复默认目录
-                </button>
+                </TerminalButton>
               )}
             </div>
           </div>
-        </div>
+        </PanelOverlay>
       )}
 
       {/* A/B 对比弹窗 */}
       {comparison?.ids === selectedIds && comparison.view === activeView && pair.length === 2 && (
-        <div className="modal-backdrop" onClick={() => setComparison(null)}>
-          <div className="picker-modal-card" role="dialog" aria-modal="true" aria-label="A/B 对比"
-            style={{ maxWidth: 960 }} onClick={(e) => e.stopPropagation()}>
+        <PanelOverlay className="modal-backdrop" aria-label="A/B 对比" onDismiss={() => setComparison(null)}>
+          <div className="picker-modal-card" style={{ maxWidth: 960 }}>
             <div className="card-header" style={{ marginBottom: 12 }}>
               <div>
                 <h3 className="card-title">{videoPair ? 'A / B 视频片段对比' : 'A / B 细节滑动对比'}</h3>
@@ -1499,78 +1459,79 @@ export const GalleryPanel: React.FC<GalleryPanelProps> = ({
                   A · {pair[0].engine.toUpperCase()} · {pair[0].id} ｜ B · {pair[1].engine.toUpperCase()} · {pair[1].id}
                 </p>
               </div>
-              <button type="button" className="btn btn-sm" onClick={() => setComparison(null)}>
+              <TerminalButton small onClick={() => setComparison(null)}>
                 关闭 (ESC)
-              </button>
+              </TerminalButton>
             </div>
-            {videoPair ? <VideoCompare a={pair[0]} b={pair[1]} /> : <>
-            <div
-              style={{
-                position: 'relative',
-                width: '100%',
-                maxHeight: '68vh',
-                aspectRatio: '4 / 3',
-                borderRadius: 12,
-                overflow: 'hidden',
-                background: '#05070d',
-                border: '1px solid var(--border-strong)',
-                userSelect: 'none'
-              }}
-            >
-              <img
-                src={`/files/outputs/${selectedImages[1].relativePath}`}
-                alt="B"
-                style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' }}
-              />
-              <div
-                style={{
-                  position: 'absolute',
-                  inset: 0,
-                  clipPath: `inset(0 ${100 - splitPos}% 0 0)`
-                }}
-              >
-                <img
-                  src={`/files/outputs/${selectedImages[0].relativePath}`}
-                  alt="A"
-                  style={{ width: '100%', height: '100%', objectFit: 'contain' }}
-                />
-              </div>
-              <div
-                style={{
-                  position: 'absolute',
-                  top: 0,
-                  bottom: 0,
-                  left: `${splitPos}%`,
-                  width: 2,
-                  background: '#38bdf8',
-                  boxShadow: '0 0 10px rgba(56,189,248,0.8)',
-                  pointerEvents: 'none'
-                }}
-              />
-              <span className="poster-chip" style={{ position: 'absolute', top: 10, left: 10 }}>
-                A · {artworkLabel(selectedImages[0])}
-              </span>
-              <span className="poster-chip" style={{ position: 'absolute', top: 10, right: 10 }}>
-                B · {artworkLabel(selectedImages[1])}
-              </span>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 12 }}>
-              <span style={{ fontSize: 12, color: 'var(--text-dim)' }}>拖动滑块对比细节</span>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={splitPos}
-                onChange={(e) => setSplitPos(Number(e.target.value))}
-                style={{ flex: 1 }}
-              />
-              <span className="mono" style={{ fontSize: 12, minWidth: 38 }}>
-                {splitPos}%
-              </span>
-            </div>
-            </>}
+            {videoPair ? (
+              <VideoCompare a={pair[0]} b={pair[1]} />
+            ) : (
+              <>
+                <div
+                  style={{
+                    position: 'relative',
+                    width: '100%',
+                    maxHeight: '68vh',
+                    aspectRatio: '4 / 3',
+                    borderRadius: 4,
+                    overflow: 'hidden',
+                    background: '#05070d',
+                    border: '1px solid var(--border-strong)',
+                    userSelect: 'none'
+                  }}
+                >
+                  <img
+                    src={`/files/outputs/${selectedImages[1].relativePath}`}
+                    alt="B"
+                    style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' }}
+                  />
+                  <div
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      clipPath: `inset(0 ${100 - splitPos}% 0 0)`
+                    }}
+                  >
+                    <img src={`/files/outputs/${selectedImages[0].relativePath}`} alt="A" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+                  </div>
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: 0,
+                      bottom: 0,
+                      left: `${splitPos}%`,
+                      width: 2,
+                      background: 'var(--dss-whale-accent)',
+                      boxShadow: '0 0 0 1px var(--border)',
+                      pointerEvents: 'none'
+                    }}
+                  />
+                  <span className="poster-chip" style={{ position: 'absolute', top: 10, left: 10 }}>
+                    A · {artworkLabel(selectedImages[0])}
+                  </span>
+                  <span className="poster-chip" style={{ position: 'absolute', top: 10, right: 10 }}>
+                    B · {artworkLabel(selectedImages[1])}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 12 }}>
+                  <span style={{ fontSize: 12, color: 'var(--text-dim)' }}>拖动滑块对比细节</span>
+                  <input
+                    aria-label="A/B 对比位置"
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={splitPos}
+                    onChange={(e) => setSplitPos(Number(e.target.value))}
+                    style={{ flex: 1 }}
+                  />
+                  <span className="mono" style={{ fontSize: 12, minWidth: 38 }}>
+                    {splitPos}%
+                  </span>
+                </div>
+              </>
+            )}
           </div>
-        </div>
+        </PanelOverlay>
       )}
     </div>
   )

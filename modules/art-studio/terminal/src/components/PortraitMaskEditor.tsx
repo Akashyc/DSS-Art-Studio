@@ -1,4 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+
+import { TerminalButton } from '../nexus'
+
 import './portrait-mask.css'
 
 interface PortraitMaskEditorProps {
@@ -21,20 +24,22 @@ function position(view: View, image: HTMLImageElement, scale: number, anchor: Po
   const next = Math.max(fit, Math.min(8, scale))
   const offset = (at: number, start: number, span: number, pixels: number) => {
     const gap = span - pixels * next
-    return gap >= 0 ? gap / 2 : Math.max(gap, Math.min(0, at - (at - start) * next / view.scale))
+    return gap >= 0 ? gap / 2 : Math.max(gap, Math.min(0, at - ((at - start) * next) / view.scale))
   }
   return {
-    width, height, scale: next,
+    width,
+    height,
+    scale: next,
     x: offset(anchor.x, view.x, width, image.naturalWidth),
-    y: offset(anchor.y, view.y, height, image.naturalHeight),
+    y: offset(anchor.y, view.y, height, image.naturalHeight)
   }
 }
 
 function pointer(canvas: HTMLCanvasElement, event: Pick<MouseEvent, 'clientX' | 'clientY'>) {
   const rect = canvas.getBoundingClientRect()
   return {
-    x: (event.clientX - rect.left) * canvas.width / rect.width,
-    y: (event.clientY - rect.top) * canvas.height / rect.height,
+    x: ((event.clientX - rect.left) * canvas.width) / rect.width,
+    y: ((event.clientY - rect.top) * canvas.height) / rect.height
   }
 }
 
@@ -68,9 +73,11 @@ function visiblePixels(view: View): View {
   const x = Math.ceil(view.x / view.scale)
   const y = Math.ceil(view.y / view.scale)
   return {
-    x, y, scale: 1,
+    x,
+    y,
+    scale: 1,
     width: x + Math.ceil((view.width - view.x) / view.scale),
-    height: y + Math.ceil((view.height - view.y) / view.scale),
+    height: y + Math.ceil((view.height - view.y) / view.scale)
   }
 }
 
@@ -142,15 +149,19 @@ export const PortraitMaskEditor: React.FC<PortraitMaskEditorProps> = ({ imageUrl
     setDirty(false)
     strokes.current = []
     drag.current = null
-    Promise.all([image.decode(), mask.decode()]).then(() => {
-      if (!active) return
-      if (image.naturalWidth !== mask.naturalWidth || image.naturalHeight !== mask.naturalHeight) {
-        setError('原图和蒙版尺寸不一致，无法对齐。')
-      } else setSources({ image, mask })
-    }).catch(() => {
-      if (active) setError('原图或蒙版加载失败，请重试。')
-    })
-    return () => { active = false }
+    Promise.all([image.decode(), mask.decode()])
+      .then(() => {
+        if (!active) return
+        if (image.naturalWidth !== mask.naturalWidth || image.naturalHeight !== mask.naturalHeight) {
+          setError('原图和蒙版尺寸不一致，无法对齐。')
+        } else setSources({ image, mask })
+      })
+      .catch(() => {
+        if (active) setError('原图或蒙版加载失败，请重试。')
+      })
+    return () => {
+      active = false
+    }
   }, [imageUrl, maskUrl, retry])
 
   useLayoutEffect(() => {
@@ -242,8 +253,8 @@ export const PortraitMaskEditor: React.FC<PortraitMaskEditorProps> = ({ imageUrl
     if (busy || !view || !sources) return
     const at = pointer(event.currentTarget, event)
     const ring = cursor.current!
-    ring.style.left = at.x + 'px'
-    ring.style.top = at.y + 'px'
+    ring.style.left = `${at.x}px`
+    ring.style.top = `${at.y}px`
     const current = drag.current
     if (!current || current.id !== event.pointerId) return
     if (current.last.x === at.x && current.last.y === at.y) return
@@ -290,56 +301,100 @@ export const PortraitMaskEditor: React.FC<PortraitMaskEditorProps> = ({ imageUrl
 
   const diameter = size * (view?.scale ?? 1)
   return (
-    <dialog ref={dialog} className="portrait-mask" aria-label="修正立绘蒙版"
-      onCancel={(e) => { e.preventDefault(); if (!busy) onClose() }}
+    <dialog
+      ref={dialog}
+      className="portrait-mask"
+      aria-label="修正立绘蒙版"
+      onCancel={(e) => {
+        e.preventDefault()
+        if (!busy) onClose()
+      }}
       onKeyDown={(e) => {
         e.stopPropagation()
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo() }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+          e.preventDefault()
+          undo()
+        }
       }}
-      onPaste={(e) => e.stopPropagation()}>
+      onPaste={(e) => e.stopPropagation()}
+    >
       <header>
         <h3 className="card-title">修正立绘蒙版</h3>
-        {sources && <span className="card-sub">{sources.image.naturalWidth} × {sources.image.naturalHeight} px</span>}
-        <button type="button" className="btn btn-sm" onClick={onClose} disabled={busy}>关闭</button>
+        {sources && (
+          <span className="card-sub">
+            {sources.image.naturalWidth} × {sources.image.naturalHeight} px
+          </span>
+        )}
+        <TerminalButton small onClick={onClose} disabled={busy}>
+          关闭
+        </TerminalButton>
       </header>
       <div className="portrait-mask-tools">
         <div className="seg-control" role="group" aria-label="修正工具">
           {(['保留', '擦除', '移动'] as const).map((item) => (
-            <button type="button" key={item} className={`seg-btn${tool === item ? ' active' : ''}`}
-              aria-pressed={tool === item} disabled={busy} onClick={() => setTool(item)}>{item}</button>
+            <button type="button" key={item} className="seg-btn" aria-pressed={tool === item} disabled={busy} onClick={() => setTool(item)}>
+              {item}
+            </button>
           ))}
         </div>
-        <label>画笔 <input type="range" min={1} max={256} value={size} disabled={busy || tool === '移动'}
-          onChange={(e) => setSize(Number(e.currentTarget.value))} /> <output>{size} px</output></label>
-        <button type="button" className="btn btn-sm" onClick={undo} disabled={!dirty || busy} title="Ctrl + Z">撤销</button>
+        <label>
+          画笔 <input type="range" min={1} max={256} value={size} disabled={busy || tool === '移动'} onChange={(e) => setSize(Number(e.currentTarget.value))} />{' '}
+          <output>{size} px</output>
+        </label>
+        <TerminalButton small onClick={undo} disabled={!dirty || busy} title="Ctrl + Z">
+          撤销
+        </TerminalButton>
         <div className="seg-control" role="group" aria-label="预览底色">
           {(['棋盘', '深色', '浅色'] as const).map((item) => (
-            <button type="button" key={item} className={`seg-btn${background === item ? ' active' : ''}`}
-              aria-pressed={background === item} onClick={() => setBackground(item)}>{item}</button>
+            <button type="button" key={item} className="seg-btn" aria-pressed={background === item} onClick={() => setBackground(item)}>
+              {item}
+            </button>
           ))}
         </div>
       </div>
       <div className="portrait-mask-stage" data-bg={background}>
-        {sources ? <>
-          <canvas ref={canvas} width={view?.width} height={view?.height} data-pan={tool === '移动'}
-            aria-label="立绘透明预览与蒙版画布" onPointerDown={down} onPointerMove={move}
-            onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish} />
-          <div ref={cursor} className="portrait-mask-ring" style={{ width: diameter, height: diameter }} />
-        </> : <div className="portrait-mask-notice" role="status">
-          {error || '正在加载原图和蒙版…'}
-          {error && <button type="button" className="btn btn-sm" onClick={() => setRetry(retry + 1)}>重试</button>}
-        </div>}
+        {sources ? (
+          <>
+            <canvas
+              ref={canvas}
+              width={view?.width}
+              height={view?.height}
+              data-pan={tool === '移动'}
+              aria-label="立绘透明预览与蒙版画布"
+              onPointerDown={down}
+              onPointerMove={move}
+              onPointerUp={finish}
+              onPointerCancel={finish}
+              onLostPointerCapture={finish}
+            />
+            <div ref={cursor} className="portrait-mask-ring" style={{ width: diameter, height: diameter }} />
+          </>
+        ) : (
+          <div className="portrait-mask-notice" role="status">
+            {error || '正在加载原图和蒙版…'}
+            {error && (
+              <TerminalButton small onClick={() => setRetry(retry + 1)}>
+                重试
+              </TerminalButton>
+            )}
+          </div>
+        )}
       </div>
       <footer>
-        <button type="button" className="btn btn-sm" onClick={() => zoom(0.8)} aria-label="缩小">−</button>
-        <output>{view ? Math.round(view.scale * 100) + '%' : '—'}</output>
-        <button type="button" className="btn btn-sm" onClick={() => zoom(1.25)} aria-label="放大">＋</button>
-        <button type="button" className="btn btn-sm" onClick={() => zoom(0)}>适应</button>
-        {sources && error ? <span role="alert">{error}</span> :
-          <span className="card-sub">保留可恢复原图，擦除变透明。滚轮缩放，中键拖动。</span>}
-        <button type="button" className="btn btn-primary" onClick={save} disabled={!dirty || busy || !sources}>
-          {busy ? '正在保存…' : '保存为新版本'}
+        <button type="button" className="icon-action" onClick={() => zoom(0.8)} aria-label="缩小">
+          −
         </button>
+        <output>{view ? `${Math.round(view.scale * 100)}%` : '—'}</output>
+        <button type="button" className="icon-action" onClick={() => zoom(1.25)} aria-label="放大">
+          ＋
+        </button>
+        <TerminalButton small onClick={() => zoom(0)}>
+          适应
+        </TerminalButton>
+        {sources && error ? <span role="alert">{error}</span> : <span className="card-sub">保留可恢复原图，擦除变透明。滚轮缩放，中键拖动。</span>}
+        <TerminalButton small primary onClick={save} disabled={!dirty || busy || !sources}>
+          {busy ? '正在保存…' : '保存为新版本'}
+        </TerminalButton>
       </footer>
     </dialog>
   )

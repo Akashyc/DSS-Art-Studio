@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react'
+
 import { api } from '../api'
+import { TerminalButton } from '../nexus'
 
 interface McpConfigData {
   serviceUrl: string
@@ -42,9 +44,9 @@ export const AgentMcpPanel: React.FC<{ onToast: (msg: string) => void }> = ({ on
             <h2 className="card-title">Agent 连接 · MCP 暂未就绪</h2>
             <p className="card-sub">{error}</p>
           </div>
-          <button type="button" className="btn btn-sm btn-primary" onClick={load}>
+          <TerminalButton small primary onClick={load}>
             重新检测
-          </button>
+          </TerminalButton>
         </div>
       </div>
     )
@@ -54,8 +56,7 @@ export const AgentMcpPanel: React.FC<{ onToast: (msg: string) => void }> = ({ on
     return <div className="card">正在加载 MCP 连接配置...</div>
   }
 
-  const textToCopy =
-    format === 'generic' ? JSON.stringify(config.genericJson || {}, null, 2) : config.codexCmd || ''
+  const textToCopy = format === 'generic' ? JSON.stringify(config.genericJson || {}, null, 2) : config.codexCmd || ''
 
   const copy = async () => {
     await navigator.clipboard.writeText(textToCopy)
@@ -68,11 +69,11 @@ export const AgentMcpPanel: React.FC<{ onToast: (msg: string) => void }> = ({ on
         <div className="card-header">
           <div>
             <h2 className="card-title">Agent 连接 · MCP (Model Context Protocol)</h2>
-            <p className="card-sub">
-              让 DeepSeek Harness、Codex、Antigravity 或 Cursor 等宿主直接调用本机艺术工坊（共用同一单卡队列与模型隔离规则）。
-            </p>
+            <p className="card-sub">让 DeepSeek Harness、Codex、Antigravity 或 Cursor 等宿主直接调用本机艺术工坊（共用同一单卡队列与模型隔离规则）。</p>
           </div>
-          <span className="badge badge-ok">本机服务在线 · {config.serviceUrl}</span>
+          <span className="badge" data-tone="success">
+            本机服务在线 · {config.serviceUrl}
+          </span>
         </div>
 
         <div className="field">
@@ -80,24 +81,16 @@ export const AgentMcpPanel: React.FC<{ onToast: (msg: string) => void }> = ({ on
             <span>选择宿主配置格式</span>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               <div className="seg-control">
-                <button
-                  type="button"
-                  className={`seg-btn ${format === 'generic' ? 'active' : ''}`}
-                  onClick={() => setFormat('generic')}
-                >
+                <button type="button" className="seg-btn" aria-pressed={format === 'generic'} onClick={() => setFormat('generic')}>
                   通用 MCP JSON
                 </button>
-                <button
-                  type="button"
-                  className={`seg-btn ${format === 'codex' ? 'active' : ''}`}
-                  onClick={() => setFormat('codex')}
-                >
+                <button type="button" className="seg-btn" aria-pressed={format === 'codex'} onClick={() => setFormat('codex')}>
                   Codex CLI 单次命令
                 </button>
               </div>
-              <button type="button" className="btn btn-sm btn-primary" onClick={copy}>
+              <TerminalButton small primary onClick={copy}>
                 一键复制配置
-              </button>
+              </TerminalButton>
             </div>
           </div>
           <pre className="log-box" style={{ maxHeight: 260, fontSize: 12 }}>
@@ -122,7 +115,7 @@ export const AgentMcpPanel: React.FC<{ onToast: (msg: string) => void }> = ({ on
               key={t.name}
               style={{
                 padding: 14,
-                borderRadius: 12,
+                borderRadius: 4,
                 background: 'var(--bg-card-subtle)',
                 border: '1px solid var(--border)'
               }}

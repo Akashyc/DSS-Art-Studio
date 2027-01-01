@@ -1,0 +1,285 @@
+html,
+body,
+#root,
+#nexus-window {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+[hidden] {
+  display: none !important;
+}
+.dss-nexus .module-slot {
+  display: contents;
+}
+.module-path {
+  color: var(--dss-whale-muted);
+  font-size: 13px;
+}
+.dss-nexus .dss-nexus-brand svg {
+  fill: currentColor;
+  stroke: none;
+}
+.dss-nexus .dss-nexus-panel :is(.card-hd, .card-header, .actions-bar) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.dss-nexus .dss-nexus-panel :is(.card-hd, .card-header) {
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.dss-nexus :is(.sticker-check, .list-item input[type='checkbox']) {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--dss-whale-edge-4);
+  background: var(--dss-whale-overlay-solid);
+  border-radius: 2px;
+  cursor: pointer;
+}
+.dss-nexus :is(.sticker-check, .list-item input[type='checkbox']):checked {
+  border-color: var(--dss-whale-line);
+  background: var(--dss-whale-accent);
+  box-shadow: inset 0 0 0 3px var(--dss-whale-overlay-solid);
+}
+.dss-nexus .dss-nexus-top button.dss-icon-btn:has(> svg:only-child) {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  cursor: pointer;
+}
+.dss-nexus .dss-nexus-top .theme-toggle {
+  order: 1;
+}
+.module-tools {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.dss-nexus .dss-nexus-panel :is(.card, .composer, .step-card, .shelf) {
+  background: var(--dss-whale-layer);
+  border: 1px solid var(--dss-whale-rule);
+  border-radius: 4px;
+  box-shadow: var(--dss-whale-depth);
+  min-width: 0;
+}
+.dss-nexus .dss-nexus-panel :is(.card, .composer, .step-card) {
+  padding: 14px 18px;
+}
+.dss-nexus .dss-nexus-panel :is(.card-title, h2, h3, .setting-title) {
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.dss-nexus .dss-nexus-panel :is(.card-desc, .card-sub, .setting-desc, .setting-hint, .muted) {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--dss-whale-muted);
+}
+.dss-nexus .dss-nexus-panel :is(.setting-row, .connection .row) {
+  min-height: 54px;
+  padding-block: 9px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.dss-nexus .dss-nexus-panel .setting-row + .setting-row {
+  border-top: 1px solid var(--dss-whale-rule);
+}
+.dss-nexus :is(.dss-icon-btn, .icon-action, .theme-toggle, .btn-ghost) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  min-width: 28px;
+  border: 0;
+  background: none;
+  color: var(--dss-whale-muted);
+  padding: 0 4px;
+  font-size: 13px;
+}
+.dss-nexus :is(.dss-icon-btn, .icon-action, .theme-toggle, .btn-ghost):enabled:hover {
+  color: var(--dss-whale-accent-text);
+  background: var(--dss-whale-hover);
+}
+.dss-nexus .dss-nexus-panel :is(.seg-btn, .seg-tab, .size-chip, .stk-pill, #examples button, #markers button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 10px;
+  inline-size: auto;
+  min-height: 28px;
+  font-size: 13px;
+}
+.dss-nexus button:disabled {
+  cursor: not-allowed;
+}
+.dss-nexus :is(button, summary, a):focus-visible {
+  outline: 2px solid var(--dss-whale-focus-ink);
+  outline-offset: -2px;
+}
+.dss-nexus .module-select {
+  min-width: 0;
+  max-width: 100%;
+  display: inline-block;
+  vertical-align: middle;
+}
+.dss-nexus .module-select > select {
+  display: none !important;
+}
+.dss-nexus .module-select .dss-select-box {
+  width: 100%;
+  vertical-align: middle;
+}
+.dss-nexus .module-select .dss-select-trigger {
+  width: 100%;
+  min-width: min(8rem, 100%);
+}
+.dss-nexus .dss-select-box[data-open] {
+  z-index: 60;
+}
+.dss-nexus .module-select .dss-select-menu {
+  width: max-content;
+  min-width: 100%;
+  max-width: max(100%, min(320px, 65cqi));
+  inset-inline: auto 0;
+}
+.dss-nexus .module-select .dss-select-option {
+  font-size: 13px;
+  white-space: normal;
+}
+.module-field,
+[data-dss-whale-input-field] {
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.module-field {
+  display: inline-block;
+}
+.module-field > [data-dss-whale-input-field] {
+  width: 100%;
+}
+.dss-nexus[data-dss-terminal] [data-dss-whale-input-field] {
+  height: 28px;
+  min-height: 28px;
+  box-sizing: border-box;
+}
+.dss-nexus [data-dss-whale-input-field] > input {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  height: auto;
+  min-height: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
+.dss-nexus [data-dss-whale-input-field]:has(> input[hidden]),
+.dss-nexus [data-dss-whale-switch-frame]:has(> input[hidden]) {
+  display: none;
+}
+.dss-nexus [data-dss-whale-switch-frame] {
+  flex: none;
+  vertical-align: middle;
+}
+.dss-nexus [data-dss-whale-switch-face] {
+  cursor: pointer;
+}
+.dss-nexus input[type='number']::-webkit-inner-spin-button {
+  appearance: none;
+}
+.dss-nexus textarea {
+  background: var(--dss-whale-input-major);
+  resize: vertical;
+}
+.dss-nexus dialog {
+  overscroll-behavior: contain;
+  color: inherit;
+}
+.whale-question .dss-toolbar {
+  justify-content: space-between;
+}
+.whale-question p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.module-transport {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.module-video {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.module-video:fullscreen {
+  background: var(--dss-whale-overlay-solid);
+}
+.module-video:fullscreen video {
+  flex: 1;
+  min-height: 0;
+  object-fit: contain;
+}
+.module-transport {
+  margin: 0;
+  padding: 6px;
+  background: var(--dss-whale-overlay-solid);
+  color: var(--dss-whale-label);
+  font-size: 12px;
+}
+.module-transport input {
+  flex: 1;
+  min-width: 48px;
+}
+audio[hidden] + .audio-transport {
+  display: none;
+}
+.dss-nexus input[type='range']:not(.seek input) {
+  background: linear-gradient(var(--dss-whale-edge-3) 0 0) center/100% 4px no-repeat;
+}
+.dss-nexus summary {
+  list-style: none;
+  cursor: pointer;
+}
+.dss-nexus summary::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+  margin: 0 9px 2px 2px;
+}
+.dss-nexus details[open] > summary::before {
+  transform: rotate(45deg);
+}
+@container nexus (width <= 760px) {
+  .module-path {
+    display: none;
+  }
+  .dss-nexus .dss-nexus-panel :is(.card, .composer, .step-card) {
+    padding: 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

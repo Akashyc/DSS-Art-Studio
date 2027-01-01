@@ -4,11 +4,6 @@
   width: min(1120px, 96vw);
   height: min(900px, 94dvh);
   max-height: 94dvh;
-  color: var(--text);
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
 }
 
 .portrait-mask[open] {
@@ -16,10 +11,6 @@
   grid-template-rows: auto auto minmax(180px, 1fr) auto;
   gap: 12px;
   overflow: auto;
-}
-
-.portrait-mask::backdrop {
-  background: rgba(5, 7, 13, 0.68);
 }
 
 .portrait-mask :is(header, footer, .portrait-mask-tools, label, .portrait-mask-notice) {
@@ -52,11 +43,15 @@
   overflow: hidden;
   background: repeating-conic-gradient(#c6cbd2 0 25%, #eef0f3 0 50%) 0 / 24px 24px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 4px;
 }
 
-.portrait-mask-stage[data-bg='深色'] { background: #16181d; }
-.portrait-mask-stage[data-bg='浅色'] { background: #fff; }
+.portrait-mask-stage[data-bg='深色'] {
+  background: #16181d;
+}
+.portrait-mask-stage[data-bg='浅色'] {
+  background: #fff;
+}
 
 .portrait-mask-stage canvas {
   position: absolute;
@@ -68,8 +63,12 @@
   user-select: none;
 }
 
-.portrait-mask-stage canvas[data-pan='true'] { cursor: grab; }
-.portrait-mask-stage canvas[data-pan='true']:active { cursor: grabbing; }
+.portrait-mask-stage canvas[data-pan='true'] {
+  cursor: grab;
+}
+.portrait-mask-stage canvas[data-pan='true']:active {
+  cursor: grabbing;
+}
 
 .portrait-mask-ring {
   display: none;
@@ -89,7 +88,7 @@
 
 .portrait-mask-notice {
   padding: 10px 14px;
-  border-radius: 10px;
+  border-radius: 2px;
   background: var(--bg-card);
 }
 

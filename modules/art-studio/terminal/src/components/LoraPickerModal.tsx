@@ -1,5 +1,8 @@
 import React, { useMemo, useState } from 'react'
+
+import { ModuleField, ModuleIcon, TerminalButton } from '../nexus'
 import type { DiscoveredModelFile, EngineId } from '../types'
+import { PanelOverlay } from './PanelOverlay'
 
 interface LoraPickerModalProps {
   open: boolean
@@ -58,8 +61,8 @@ export const LoraPickerModal: React.FC<LoraPickerModalProps> = ({
   if (!open) return null
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="picker-modal-card" onClick={(e) => e.stopPropagation()}>
+    <PanelOverlay className="modal-backdrop" aria-label="挑选 LoRA" onDismiss={onClose}>
+      <div className="picker-modal-card">
         <div className="card-header" style={{ marginBottom: 10 }}>
           <div>
             <h3 className="card-title">
@@ -71,28 +74,23 @@ export const LoraPickerModal: React.FC<LoraPickerModalProps> = ({
               共 {filteredLoras.length} 个可选 · 收藏项自动置顶 · 当前已挂 {selectedFiles.length} 个
             </p>
           </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <input
-              className="input"
-              style={{ width: 240, padding: '7px 11px' }}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <ModuleField
+              style={{ width: 240 }}
+              aria-label="搜索 LoRA"
               placeholder="搜索中文名、文件名或触发词..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
-            <button type="button" className="btn btn-sm btn-primary" onClick={onClose}>
+            <TerminalButton small primary onClick={onClose}>
               完成 ({selectedFiles.length})
-            </button>
+            </TerminalButton>
           </div>
         </div>
 
         <div className="size-chips">
           {categories.map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              className={`size-chip ${category === cat ? 'active' : ''}`}
-              onClick={() => setCategory(cat)}
-            >
+            <button key={cat} type="button" className="size-chip" aria-pressed={category === cat} onClick={() => setCategory(cat)}>
               {cat}
             </button>
           ))}
@@ -132,34 +130,34 @@ export const LoraPickerModal: React.FC<LoraPickerModalProps> = ({
                     </div>
 
                     {isFav && (
-                      <span className="fav-star-btn active" style={{ pointerEvents: 'none' }} title="已收藏">
-                        ★
+                      <span className="fav-star-btn" style={{ pointerEvents: 'none' }} title="已收藏">
+                        <ModuleIcon name="star" />
                       </span>
                     )}
 
                     <div className="poster-overlay">
-                      <div className="poster-title" title={titleText}>{titleText}</div>
+                      <div className="poster-title" title={titleText}>
+                        {titleText}
+                      </div>
                       <div className="poster-meta">
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {item.filename.split('/').pop()}
-                        </span>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.filename.split('/').pop()}</span>
                         <span>{(item.sizeBytes / 1024 / 1024).toFixed(0)} MB</span>
                       </div>
                       <div className="poster-actions">
-                        <button
-                          type="button"
-                          className={`poster-btn ${isPicked ? 'danger' : 'primary'}`}
+                        <TerminalButton
+                          small
+                          danger={isPicked}
+                          primary={!isPicked}
                           onClick={(e) => {
                             e.stopPropagation()
                             onPick(item.filename, titleText)
                           }}
                         >
                           {targetIdx !== null ? '选这个' : isPicked ? '取消选用' : '+ 选用'}
-                        </button>
+                        </TerminalButton>
                         {triggerText && (
-                          <button
-                            type="button"
-                            className="poster-btn"
+                          <TerminalButton
+                            small
                             title={`追加触发词：${triggerText}`}
                             onClick={(e) => {
                               e.stopPropagation()
@@ -167,7 +165,7 @@ export const LoraPickerModal: React.FC<LoraPickerModalProps> = ({
                             }}
                           >
                             + 触发词
-                          </button>
+                          </TerminalButton>
                         )}
                       </div>
                     </div>
@@ -178,6 +176,6 @@ export const LoraPickerModal: React.FC<LoraPickerModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </PanelOverlay>
   )
 }

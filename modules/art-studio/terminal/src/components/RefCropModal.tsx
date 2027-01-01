@@ -1,5 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react'
 
+import { TerminalButton } from '../nexus'
+import { PanelOverlay } from './PanelOverlay'
+
 interface RefCropModalProps {
   nativeSize?: boolean
   imageUrl: string | null
@@ -27,15 +30,6 @@ export const RefCropModal: React.FC<RefCropModalProps> = ({ imageUrl, onApply, o
     setRect({ x: 12, y: 6, w: 52, h: 78 })
     setError('')
   }, [imageUrl])
-
-  useEffect(() => {
-    if (!imageUrl) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [imageUrl, busy, onClose])
 
   if (!imageUrl) return null
 
@@ -93,9 +87,7 @@ export const RefCropModal: React.FC<RefCropModalProps> = ({ imageUrl, onApply, o
       if (!ctx) throw new Error('画布初始化失败')
       ctx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch)
 
-      const blob = await new Promise<Blob>((resolve, reject) =>
-        canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('导出裁剪图失败'))), 'image/png')
-      )
+      const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('导出裁剪图失败'))), 'image/png'))
       const file = new File([blob], `cropped-ref-${Date.now()}.png`, { type: 'image/png' })
       await onApply(file)
       onClose()
@@ -107,35 +99,46 @@ export const RefCropModal: React.FC<RefCropModalProps> = ({ imageUrl, onApply, o
   }
 
   return (
-    <div className="modal-backdrop" onClick={() => !busy && onClose()}>
-      <div className="picker-modal-card" style={{ maxWidth: 880 }} onClick={(e) => e.stopPropagation()}>
+    <PanelOverlay className="modal-backdrop" aria-label="裁剪参考图" onDismiss={() => !busy && onClose()}>
+      <div className="picker-modal-card" style={{ maxWidth: 880 }}>
         <div className="card-header" style={{ marginBottom: 10 }}>
           <div>
             <h3 className="card-title">裁剪参考图（只保留人物主体）</h3>
-            <p className="card-sub">
-              在图片上按住鼠标左键拖出选框，裁掉多视图人设卡里的三视图、文字与细节小框，可大幅提升 Krea2/MOSS 还原度。
-            </p>
+            <p className="card-sub">在图片上按住鼠标左键拖出选框，裁掉多视图人设卡里的三视图、文字与细节小框，可大幅提升 Krea2/MOSS 还原度。</p>
           </div>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <button type="button" className="btn btn-sm" onClick={() => setRect({ x: 0, y: 0, w: 100, h: 100 })}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            <TerminalButton small onClick={() => setRect({ x: 0, y: 0, w: 100, h: 100 })}>
               全图
-            </button>
-            <button type="button" className="btn btn-sm" onClick={() => setRect({ x: 5, y: 4, w: 48, h: 86 })}>
+            </TerminalButton>
+            <TerminalButton small onClick={() => setRect({ x: 5, y: 4, w: 48, h: 86 })}>
               左半主立绘
-            </button>
-            <button type="button" className="btn btn-sm" onClick={() => setRect({ x: 25, y: 8, w: 50, h: 72 })}>
+            </TerminalButton>
+            <TerminalButton small onClick={() => setRect({ x: 25, y: 8, w: 50, h: 72 })}>
               居中半身
-            </button>
+            </TerminalButton>
           </div>
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 280, maxHeight: '62vh', overflow: 'hidden', background: '#05070d', borderRadius: 12, padding: 10 }}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'center',
+            alignItems: 'center',
+            minHeight: 280,
+            maxHeight: '62vh',
+            overflow: 'hidden',
+            background: '#05070d',
+            borderRadius: 4,
+            padding: 10
+          }}
+        >
           <div
             ref={wrapRef}
             style={{ position: 'relative', display: 'inline-block', maxHeight: '58vh', cursor: 'crosshair', userSelect: 'none', touchAction: 'none' }}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
           >
             <img
               ref={imgRef}
@@ -143,7 +146,7 @@ export const RefCropModal: React.FC<RefCropModalProps> = ({ imageUrl, onApply, o
               alt="待裁剪参考图"
               onError={() => setError('无法读取原图，请重新选择。')}
               draggable={false}
-              style={{ display: 'block', maxWidth: '100%', maxHeight: '58vh', borderRadius: 6 }}
+              style={{ display: 'block', maxWidth: '100%', maxHeight: '58vh', borderRadius: 4 }}
             />
             <div
               style={{
@@ -152,7 +155,7 @@ export const RefCropModal: React.FC<RefCropModalProps> = ({ imageUrl, onApply, o
                 top: `${rect.y}%`,
                 width: `${rect.w}%`,
                 height: `${rect.h}%`,
-                border: '2px solid #38bdf8',
+                border: '2px solid var(--dss-whale-accent)',
                 boxShadow: '0 0 0 9999px rgba(5, 7, 13, 0.58)',
                 pointerEvents: 'none'
               }}
@@ -160,16 +163,20 @@ export const RefCropModal: React.FC<RefCropModalProps> = ({ imageUrl, onApply, o
           </div>
         </div>
 
-        {error && <p role="alert" className="asset-error">{error}</p>}
+        {error && (
+          <p role="alert" className="asset-error">
+            {error}
+          </p>
+        )}
         <div className="actions-bar" style={{ justifyContent: 'flex-end', marginTop: 14 }}>
-          <button type="button" className="btn btn-sm" disabled={busy} onClick={onClose}>
+          <TerminalButton small disabled={busy} onClick={onClose}>
             取消 (ESC)
-          </button>
-          <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={handleConfirm}>
-            {busy ? '裁剪上传中...' : nativeSize ? '用作全身立绘' : '✂ 应用裁剪并替换参考图'}
-          </button>
+          </TerminalButton>
+          <TerminalButton small primary disabled={busy} onClick={handleConfirm}>
+            {busy ? '裁剪上传中...' : nativeSize ? '用作全身立绘' : '应用裁剪并替换参考图'}
+          </TerminalButton>
         </div>
       </div>
-    </div>
+    </PanelOverlay>
   )
 }

@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
+
+import { TerminalButton, ModuleSwitch } from '../nexus'
 import type { ArtworkVersion } from '../types'
 
 interface VideoCompareProps {
@@ -29,7 +31,7 @@ export function VideoCompare({ a, b }: VideoCompareProps) {
   const [error, setError] = useState('')
   const { fps, rate, last } = timeline || { fps: null, rate: 1, last: 0 }
   const stamp = (n: number) => `${(n / rate).toFixed(3)} 秒`
-  const position = (n: number) => fps ? `第 ${n + 1} 帧 · ${stamp(n)}` : stamp(n)
+  const position = (n: number) => (fps ? `第 ${n + 1} 帧 · ${stamp(n)}` : stamp(n))
 
   useEffect(() => {
     const pair = [left.current!, right.current!]
@@ -57,11 +59,14 @@ export function VideoCompare({ a, b }: VideoCompareProps) {
     setPlaying(false)
   }
 
-  const seek = (index: number) => {
-    const next = Math.min(last, Math.max(0, index))
-    left.current!.currentTime = right.current!.currentTime = next / rate
-    setFrame(next)
-  }
+  const seek = React.useCallback(
+    (index: number) => {
+      const next = Math.min(last, Math.max(0, index))
+      left.current!.currentTime = right.current!.currentTime = next / rate
+      setFrame(next)
+    },
+    [last, rate]
+  )
 
   const play = () => {
     const primary = left.current!
@@ -100,7 +105,7 @@ export function VideoCompare({ a, b }: VideoCompareProps) {
     }
     timer = requestAnimationFrame(sync)
     return () => cancelAnimationFrame(timer)
-  }, [playing, loop, start, end, rate, last])
+  }, [playing, loop, start, end, rate, seek])
 
   const move = (index: number) => {
     pause()
@@ -111,40 +116,101 @@ export function VideoCompare({ a, b }: VideoCompareProps) {
     <div style={{ overflowY: 'auto' }}>
       <div className="row-2">
         {[a, b].map((version, i) => (
-          <video key={version.id} ref={i ? right : left} aria-label={i ? '视频 B' : '视频 A'}
-            muted playsInline disablePictureInPicture disableRemotePlayback preload="auto"
-            style={{ width: '100%', height: 'min(42vh, 300px)', objectFit: 'contain', background: '#05070d', borderRadius: 10 }}
-            onLoadedMetadata={ready} onError={() => {
+          <video
+            key={version.id}
+            ref={i ? right : left}
+            aria-label={i ? '视频 B' : '视频 A'}
+            muted
+            playsInline
+            disablePictureInPicture
+            disableRemotePlayback
+            preload="auto"
+            style={{ width: '100%', height: 'min(42vh, 300px)', objectFit: 'contain', background: '#05070d', borderRadius: 4 }}
+            onLoadedMetadata={ready}
+            onError={() => {
               pause()
               setError(`视频 ${i ? 'B' : 'A'} 载入失败，请检查文件是否可用。`)
-            }} />
+            }}
+          />
         ))}
       </div>
-      {error ? <p role="alert" style={{ color: 'var(--err)' }}>{error}</p>
-        : !timeline ? <p className="card-sub">正在读取两个视频的时长…</p> : (
+      {error ? (
+        <p role="alert" style={{ color: 'var(--err)' }}>
+          {error}
+        </p>
+      ) : !timeline ? (
+        <p className="card-sub">正在读取两个视频的时长…</p>
+      ) : (
         <>
           <div className="actions-bar">
-            <button type="button" className="btn btn-sm btn-primary" onClick={() => {
-              if (playing) return move(frame)
-              if (frame < start || frame >= end) seek(start)
-              play()
-            }}>{playing ? '暂停' : '同步播放'}</button>
-            <button type="button" className="btn btn-sm" disabled={!fps || !frame} onClick={() => move(frame - 1)}>上一帧</button>
-            <button type="button" className="btn btn-sm" disabled={!fps || frame >= last} onClick={() => move(frame + 1)}>下一帧</button>
+            <TerminalButton
+              small
+              primary
+              onClick={() => {
+                if (playing) return move(frame)
+                if (frame < start || frame >= end) seek(start)
+                play()
+              }}
+            >
+              {playing ? '暂停' : '同步播放'}
+            </TerminalButton>
+            <TerminalButton small disabled={!fps || !frame} onClick={() => move(frame - 1)}>
+              上一帧
+            </TerminalButton>
+            <TerminalButton small disabled={!fps || frame >= last} onClick={() => move(frame + 1)}>
+              下一帧
+            </TerminalButton>
             <span className="mono">{position(frame)}</span>
-            <label className="card-sub"><input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} /> 片段循环</label>
+            <label className="card-sub">
+              <ModuleSwitch checked={loop} onChange={(e) => setLoop(e.target.checked)} /> 片段循环
+            </label>
           </div>
-          <input type="range" style={{ width: '100%', marginTop: 14 }} min={0} max={last} step={1}
-            value={frame} aria-label="同步定位" aria-valuetext={position(frame)} onChange={(e) => move(Number(e.target.value))} />
+          <input
+            type="range"
+            style={{ width: '100%', marginTop: 14 }}
+            min={0}
+            max={last}
+            step={1}
+            value={frame}
+            aria-label="同步定位"
+            aria-valuetext={position(frame)}
+            onChange={(e) => move(Number(e.target.value))}
+          />
           <div className="actions-bar" style={{ marginTop: 8 }}>
-            <button type="button" className="btn btn-sm" disabled={frame > end} onClick={() => { move(frame); setStart(frame) }}>设为起点</button>
-            <button type="button" className="btn btn-sm" disabled={frame < start} onClick={() => { move(frame); setEnd(frame) }}>设为终点</button>
-            <span className="mono">{stamp(start)} 至 {stamp(end)}</span>
-            <button type="button" className="btn btn-sm" onClick={() => { setStart(0); setEnd(last) }}>恢复全段</button>
+            <TerminalButton
+              small
+              disabled={frame > end}
+              onClick={() => {
+                move(frame)
+                setStart(frame)
+              }}
+            >
+              设为起点
+            </TerminalButton>
+            <TerminalButton
+              small
+              disabled={frame < start}
+              onClick={() => {
+                move(frame)
+                setEnd(frame)
+              }}
+            >
+              设为终点
+            </TerminalButton>
+            <span className="mono">
+              {stamp(start)} 至 {stamp(end)}
+            </span>
+            <TerminalButton
+              small
+              onClick={() => {
+                setStart(0)
+                setEnd(last)
+              }}
+            >
+              恢复全段
+            </TerminalButton>
           </div>
-          <p className="card-sub">
-            静音对齐两个版本的共同时间段。{fps ? `按 A 的 ${Number(fps.toFixed(3))} fps 逐帧定位。` : 'A 未记录帧率，仅按时间定位。'}
-          </p>
+          <p className="card-sub">静音对齐两个版本的共同时间段。{fps ? `按 A 的 ${Number(fps.toFixed(3))} fps 逐帧定位。` : 'A 未记录帧率，仅按时间定位。'}</p>
         </>
       )}
     </div>

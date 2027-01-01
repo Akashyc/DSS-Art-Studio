@@ -1,5 +1,9 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+
+import { TerminalButton, ModuleField } from '../nexus'
+import { confirmAction } from '../utils/confirmAction'
 import { readMask, rememberMask, writeMask } from './maskPixels'
+
 import './MaskCanvas.css'
 
 export interface MaskRegion {
@@ -37,9 +41,7 @@ function drawMask(ctx: CanvasRenderingContext2D, values: Uint8Array, target: 'ov
   ctx.putImageData(frame, 0, 0)
 }
 
-export const MaskCanvas: React.FC<MaskCanvasProps> = ({
-  imageUrl, savedMaskPath, savedMaskUrl, regions, onSelectRegion, onDirtyChange, onSaveMask
-}) => {
+export const MaskCanvas: React.FC<MaskCanvasProps> = ({ imageUrl, savedMaskPath, savedMaskUrl, regions, onSelectRegion, onDirtyChange, onSaveMask }) => {
   const imgRef = useRef<HTMLImageElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const stroke = useRef<{ id: number; x: number; y: number } | null>(null)
@@ -88,7 +90,9 @@ export const MaskCanvas: React.FC<MaskCanvasProps> = ({
     canvas.width = 0
 
     async function load() {
-      await img.decode().catch(() => { throw new Error('底图读取失败，请更换底图。') })
+      await img.decode().catch(() => {
+        throw new Error('底图读取失败，请更换底图。')
+      })
       if (current !== revision.current) return
       canvas.width = img.naturalWidth
       canvas.height = img.naturalHeight
@@ -96,7 +100,9 @@ export const MaskCanvas: React.FC<MaskCanvasProps> = ({
       if (!savedMaskUrl) throw new Error('找不到已保存的蒙版。')
       const mask = new Image()
       mask.src = savedMaskUrl
-      await mask.decode().catch(() => { throw new Error('蒙版读取失败，请重载或新建选区。') })
+      await mask.decode().catch(() => {
+        throw new Error('蒙版读取失败，请重载或新建选区。')
+      })
       if (current !== revision.current) return
       if (mask.naturalWidth !== canvas.width || mask.naturalHeight !== canvas.height) {
         throw new Error('蒙版与底图尺寸不同，请在当前底图上新建选区。')
@@ -114,7 +120,9 @@ export const MaskCanvas: React.FC<MaskCanvasProps> = ({
       setPhase('failed')
       setError(e.message)
     })
-    return () => { revision.current++ }
+    return () => {
+      revision.current = current + 1
+    }
   }, [imageUrl, savedMaskPath, savedMaskUrl, selected?.name, selected?.prompt, reload])
 
   const edit = () => {
@@ -162,8 +170,8 @@ export const MaskCanvas: React.FC<MaskCanvasProps> = ({
     const previous = stroke.current
     if (disabled || (start ? previous || event.button !== 0 : previous?.id !== event.pointerId)) return
     const rect = event.currentTarget.getBoundingClientRect()
-    const x = (event.clientX - rect.left) * event.currentTarget.width / rect.width
-    const y = (event.clientY - rect.top) * event.currentTarget.height / rect.height
+    const x = ((event.clientX - rect.left) * event.currentTarget.width) / rect.width
+    const y = ((event.clientY - rect.top) * event.currentTarget.height) / rect.height
     const ctx = start ? beginEdit() : context()
     ctx.save()
     ctx.globalCompositeOperation = eraser ? 'destination-out' : 'source-over'
@@ -188,8 +196,8 @@ export const MaskCanvas: React.FC<MaskCanvasProps> = ({
     if (stroke.current?.id === event.pointerId) stroke.current = null
   }
 
-  const select = (region?: MaskRegion) => {
-    if (modified && !window.confirm('当前选区的改动尚未保存，确定放弃这些改动吗？')) return
+  const select = async (region?: MaskRegion) => {
+    if (modified && !(await confirmAction('当前选区的改动尚未保存，确定放弃这些改动吗？'))) return
     if (region || !canvasRef.current?.width) {
       if (region) onSelectRegion(region)
       setReload((n) => n + 1)
@@ -237,57 +245,102 @@ export const MaskCanvas: React.FC<MaskCanvasProps> = ({
     <div className="mask-editor">
       <div className="actions-bar">
         {regions.map((region) => (
-          <button type="button" key={region.maskPath} className="btn btn-sm mask-region" disabled={busy}
+          <TerminalButton
+            small
+            key={region.maskPath}
+            className="mask-region"
+            disabled={busy}
             aria-pressed={phase === 'ready' && region.maskPath === savedMaskPath}
-            title={region.prompt || region.name} onClick={() => select(region)}>
+            title={region.prompt || region.name}
+            onClick={() => select(region)}
+          >
             {region.name}
-          </button>
+          </TerminalButton>
         ))}
-        <button type="button" className="btn btn-sm" disabled={busy || !canvasRef.current?.width}
-          onClick={() => select()}>＋ 新选区</button>
-        {savedMaskPath && <button type="button" className="btn btn-sm" disabled={busy}
-          onClick={() => select(selected || { maskPath: savedMaskPath, name: '选区 1', prompt: '' })}>重载已保存蒙版</button>}
+        <TerminalButton small disabled={busy || !canvasRef.current?.width} onClick={() => select()}>
+          ＋ 新选区
+        </TerminalButton>
+        {savedMaskPath && (
+          <TerminalButton small disabled={busy} onClick={() => select(selected || { maskPath: savedMaskPath, name: '选区 1', prompt: '' })}>
+            重载已保存蒙版
+          </TerminalButton>
+        )}
       </div>
       <div className="actions-bar">
-        <button type="button" className={`btn btn-sm ${!eraser ? 'btn-primary' : ''}`} disabled={disabled}
-          aria-pressed={!eraser} onClick={() => setEraser(false)}>涂抹重绘区</button>
-        <button type="button" className={`btn btn-sm ${eraser ? 'btn-primary' : ''}`} disabled={disabled}
-          aria-pressed={eraser} onClick={() => setEraser(true)}>橡皮擦</button>
-        <label>笔刷半径 {brushSize}px
-          <input type="range" min={1} max={120} value={brushSize} disabled={disabled}
-            onChange={(e) => setBrushSize(Number(e.target.value))} />
+        <TerminalButton small primary={!eraser} disabled={disabled} aria-pressed={!eraser} onClick={() => setEraser(false)}>
+          涂抹重绘区
+        </TerminalButton>
+        <TerminalButton small primary={eraser} disabled={disabled} aria-pressed={eraser} onClick={() => setEraser(true)}>
+          橡皮擦
+        </TerminalButton>
+        <label>
+          笔刷半径 {brushSize}px
+          <input type="range" min={1} max={120} value={brushSize} disabled={disabled} onChange={(e) => setBrushSize(Number(e.target.value))} />
         </label>
-        <button type="button" className="btn btn-sm" disabled={disabled || !canUndo} onClick={undo}>撤销</button>
-        <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => apply('invert')}>反选</button>
-        <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => apply('clear')}>清空</button>
-        <label>羽化 {feather}px
-          <input type="range" min={1} max={64} value={feather} disabled={disabled}
-            onChange={(e) => setFeather(Number(e.target.value))} />
+        <TerminalButton small disabled={disabled || !canUndo} onClick={undo}>
+          撤销
+        </TerminalButton>
+        <TerminalButton small disabled={disabled} onClick={() => apply('invert')}>
+          反选
+        </TerminalButton>
+        <TerminalButton small disabled={disabled} onClick={() => apply('clear')}>
+          清空
+        </TerminalButton>
+        <label>
+          羽化 {feather}px
+          <input type="range" min={1} max={64} value={feather} disabled={disabled} onChange={(e) => setFeather(Number(e.target.value))} />
         </label>
-        <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => apply('feather')}>应用羽化</button>
+        <TerminalButton small disabled={disabled} onClick={() => apply('feather')}>
+          应用羽化
+        </TerminalButton>
       </div>
       <div className="mask-canvas-wrap">
         <img ref={imgRef} src={imageUrl} alt="底图" />
-        <canvas ref={canvasRef} aria-label="重绘区域，蓝色表示选中" aria-disabled={disabled}
-          onPointerDown={draw} onPointerMove={draw} onPointerUp={stopDrawing}
-          onPointerCancel={stopDrawing} onLostPointerCapture={stopDrawing} />
+        <canvas
+          ref={canvasRef}
+          aria-label="重绘区域，蓝色表示选中"
+          aria-disabled={disabled}
+          onPointerDown={draw}
+          onPointerMove={draw}
+          onPointerUp={stopDrawing}
+          onPointerCancel={stopDrawing}
+          onLostPointerCapture={stopDrawing}
+        />
       </div>
       <p className="card-sub">蓝色区域将被重绘。每次使用一个选区，选区提示词会与主提示词一起生效。</p>
       <div className="mask-fields">
-        <label>选区名称
-          <input className="input" value={name} disabled={disabled} placeholder="如：外套"
-            onChange={(e) => { setName(e.target.value); edit() }} />
+        <label>
+          选区名称
+          <ModuleField
+            value={name}
+            disabled={disabled}
+            placeholder="如：外套"
+            onChange={(e) => {
+              setName(e.target.value)
+              edit()
+            }}
+          />
         </label>
-        <label>选区提示词
-          <input className="input" value={prompt} disabled={disabled} placeholder="如：改成白色亚麻面料"
-            onChange={(e) => { setPrompt(e.target.value); edit() }} />
+        <label>
+          选区提示词
+          <ModuleField
+            value={prompt}
+            disabled={disabled}
+            placeholder="如：改成白色亚麻面料"
+            onChange={(e) => {
+              setPrompt(e.target.value)
+              edit()
+            }}
+          />
         </label>
       </div>
       <div className="actions-bar">
-        <button type="button" className="btn btn-sm btn-primary" disabled={phase !== 'dirty'} onClick={save}>
+        <TerminalButton small primary disabled={phase !== 'dirty'} onClick={save}>
           保存为本次重绘蒙版
-        </button>
-        <span role="status" className={`badge ${phase === 'ready' ? 'badge-ok' : 'badge-warn'}`}>{status[phase]}</span>
+        </TerminalButton>
+        <span role="status" className="badge" data-tone={phase === 'ready' ? 'success' : 'warning'}>
+          {status[phase]}
+        </span>
         {error && <span role="alert">{error}</span>}
       </div>
     </div>
